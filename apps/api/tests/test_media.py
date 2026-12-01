@@ -44,3 +44,13 @@ def test_apaga_so_dentro_de_media(tmp_path: Path) -> None:
     other.write_text("x")
     media.delete(storage, "library/x.stl", None)
     assert other.exists()
+
+
+def test_copia_jpeg_para_marketplace() -> None:
+    buf = io.BytesIO()
+    Image.new("RGBA", (1600, 1600), (200, 10, 10, 0)).save(buf, "WEBP")
+    jpeg = media.webp_to_jpeg(buf.getvalue())
+    with Image.open(io.BytesIO(jpeg)) as img:
+        assert img.format == "JPEG"
+        assert img.size == (1200, 1200)
+        assert img.getpixel((5, 5)) == (255, 255, 255)  # transparente vira branco

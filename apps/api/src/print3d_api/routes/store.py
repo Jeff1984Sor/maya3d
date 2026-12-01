@@ -9,7 +9,7 @@ from typing import Annotated, Any
 from arq.connections import ArqRedis
 from arq.jobs import Job, JobStatus
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -402,18 +402,26 @@ async def page(slug: str, session: Session) -> PageOut:
 
 
 @router.get("/media/{key:path}")
-async def media_file(
-    key: str, storage: Annotated[LocalStorage, Depends(get_storage)]
-) -> FileResponse:
-    """Imagens públicas da loja. Só o prefixo media/ (fotos, logo, destaque) e só WebP."""
-    if not key.startswith(f"{media.PREFIX}/") or not key.endswith(".webp"):
+async def media_file(key: str, storage: Annotated[LocalStorage, Depends(get_storage)]) -> Response:
+    """Imagens públicas da loja. Só o prefixo media/ (fotos, logo, destaque); WebP, ou a
+    mesma foto em .jpg (convertida na hora) para marketplaces que não aceitam WebP."""
+    as_jpeg = key.endswith(".jpg")
+    source = key[: -len(".jpg")] + ".webp" if as_jpeg else key
+    if not source.startswith(f"{media.PREFIX}/") or not source.endswith(".webp"):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "não encontrado")
     try:
-        path = storage.local_path(key)
+        path = storage.local_path(source)
     except StorageError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "não encontrado") from exc
     if not path.is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "não encontrado")
+    if as_jpeg:
+        jpeg = await asyncio.to_thread(media.webp_to_jpeg, path.read_bytes())
+        return Response(
+            jpeg,
+            media_type="image/jpeg",
+            headers={"cache-control": "public, max-age=31536000, immutable"},
+        )
     return FileResponse(
         path,
         media_type="image/webp",

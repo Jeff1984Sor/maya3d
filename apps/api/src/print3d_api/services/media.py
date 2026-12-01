@@ -45,6 +45,21 @@ def _encode(img: Image.Image, side: int) -> bytes:
     return buf.getvalue()
 
 
+JPEG_SIDE = 1200  # marketplaces que não aceitam WebP (ex.: planilha da TikTok) pedem até 1200 px
+
+
+def webp_to_jpeg(data: bytes) -> bytes:
+    """Cópia JPEG de uma foto nossa (fundo branco onde houver transparência)."""
+    with Image.open(io.BytesIO(data)) as img:
+        rgba = img.convert("RGBA")
+    rgba.thumbnail((JPEG_SIDE, JPEG_SIDE), Image.Resampling.LANCZOS)
+    flat = Image.new("RGB", rgba.size, (255, 255, 255))
+    flat.paste(rgba, mask=rgba.getchannel("A"))
+    buf = io.BytesIO()
+    flat.save(buf, "JPEG", quality=90, optimize=True)
+    return buf.getvalue()
+
+
 def save_image(storage: LocalStorage, data: bytes, *, folder: str = "img") -> SavedImage:
     if len(data) > MAX_BYTES:
         raise MediaError("imagem acima de 20 MB")
