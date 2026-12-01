@@ -416,9 +416,14 @@ async def media_file(key: str, storage: Annotated[LocalStorage, Depends(get_stor
     if not path.is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "não encontrado")
     if as_jpeg:
-        jpeg = await asyncio.to_thread(media.webp_to_jpeg, path.read_bytes())
-        return Response(
-            jpeg,
+        cached = path.with_suffix(".jpg")  # converte uma vez só; marketplaces pedem em rajada
+        if not cached.is_file():
+            jpeg = await asyncio.to_thread(media.webp_to_jpeg, path.read_bytes())
+            tmp = cached.with_suffix(".jpg.tmp")
+            tmp.write_bytes(jpeg)
+            tmp.replace(cached)
+        return FileResponse(
+            cached,
             media_type="image/jpeg",
             headers={"cache-control": "public, max-age=31536000, immutable"},
         )

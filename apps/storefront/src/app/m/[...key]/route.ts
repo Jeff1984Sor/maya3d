@@ -9,7 +9,8 @@ export async function GET(_req: Request, { params }: { params: Promise<{ key: st
   if (!upstream.ok || !upstream.body) return new Response("não encontrado", { status: 404 });
   return new Response(upstream.body, {
     headers: {
-      "content-type": "image/webp",
+      // WebP da loja, ou a cópia .jpg para marketplaces que não aceitam WebP
+      "content-type": upstream.headers.get("content-type") ?? "image/webp",
       "cache-control": "public, max-age=31536000, immutable",
     },
   });
