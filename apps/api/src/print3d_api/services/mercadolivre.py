@@ -379,6 +379,46 @@ async def handle_notification(session: AsyncSession, payload: dict[str, Any]) ->
     return f"ignorada: tópico {topic}"
 
 
+_last_sync: datetime | None = None
+
+
+async def sync_orders(
+    session: AsyncSession, days: int = 7, *, min_interval: int = 0
+) -> dict[str, Any]:
+    """Busca ativa das vendas pagas dos últimos dias (cobre notificação perdida ou que chegou
+    antes do pagamento). Idempotente: pedido já importado é pulado."""
+    global _last_sync
+    now = datetime.now(UTC)
+    if min_interval and _last_sync and (now - _last_sync).total_seconds() < min_interval:
+        return {"skipped": True, "imported": []}
+    _last_sync = now
+    account = await session.get(ChannelAccount, CHANNEL)
+    if account is None:
+        raise MLError("Mercado Livre não conectado", status=409)
+    token = await access_token(session)
+    ml = await client(session)
+    since = (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.000-00:00")
+    imported: list[str] = []
+    offset, seen = 0, 0
+    while offset < 500:
+        page = await ml.get(
+            token,
+            f"/orders/search?seller={account.external_user_id}&order.status=paid"
+            f"&order.date_created.from={since}&sort=date_desc&limit=50&offset={offset}",
+        )
+        results = page.get("results") or []
+        for data in results:
+            seen += 1
+            msg = await _import_order(session, data)
+            if msg.endswith("importado"):
+                imported.append(msg)
+        total = int((page.get("paging") or {}).get("total") or 0)
+        offset += 50
+        if not results or offset >= total:
+            break
+    return {"skipped": False, "seen": seen, "imported": imported}
+
+
 async def _import_order(session: AsyncSession, data: dict[str, Any]) -> str:
     external = str(data.get("id"))
     if data.get("status") != "paid":

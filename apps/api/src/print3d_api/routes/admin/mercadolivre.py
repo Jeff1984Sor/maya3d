@@ -86,6 +86,16 @@ async def connect(session: Session, redis: Redis) -> dict[str, str]:
         raise _http(exc) from exc
 
 
+@router.post("/orders/sync")
+async def sync_orders(session: Session, auto: bool = False) -> dict[str, Any]:
+    """Importa vendas pagas dos últimos 7 dias que não chegaram pela notificação.
+    auto=true (ao abrir Pedidos) só roda se a última busca tiver mais de 5 minutos."""
+    try:
+        return await ml.sync_orders(session, min_interval=300 if auto else 0)
+    except ERRORS as exc:
+        raise _http(exc) from exc
+
+
 @router.delete("/account", status_code=204)
 async def disconnect(session: Session) -> None:
     account = await session.get(ChannelAccount, ml.CHANNEL)
