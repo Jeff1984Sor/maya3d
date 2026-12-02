@@ -786,6 +786,28 @@ async def listing_attributes(session: AsyncSession, listing_id: int) -> dict[str
     }
 
 
+async def set_listing_title(session: AsyncSession, listing_id: int, title: str) -> str:
+    """Troca o título do anúncio (ex.: correção pedida pela moderação). Devolve o gravado."""
+    listing = await _published(session, listing_id)
+    token = await access_token(session)
+    ml = await client(session)
+    try:
+        item = await ml.update_item(token, str(listing.external_id), {"title": title})
+    except MercadoLivreError as exc:
+        raise MLError("; ".join([f"o Mercado Livre recusou o título: {exc}", *exc.cause])) from exc
+    saved = str(item.get("title") or title)
+    await audit.record(
+        session,
+        actor="admin",
+        action="ml_titulo",
+        entity_type="product",
+        entity_id=listing.product_id,
+        payload={"anuncio": listing.external_id, "titulo": saved},
+    )
+    await session.commit()
+    return saved
+
+
 async def set_listing_attributes(
     session: AsyncSession, listing_id: int, attributes: list[dict[str, Any]]
 ) -> list[str]:

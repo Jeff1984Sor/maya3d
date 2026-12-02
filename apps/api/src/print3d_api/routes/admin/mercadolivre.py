@@ -214,6 +214,20 @@ async def set_price(listing_id: int, payload: PriceIn, session: Session) -> Pric
     return PriceOut(listing_id=listing_id, price=saved)
 
 
+class TitleIn(BaseModel):
+    title: str = Field(min_length=3, max_length=60)
+
+
+@router.put("/listings/{listing_id}/title")
+async def set_title(listing_id: int, payload: TitleIn, session: Session) -> dict[str, Any]:
+    """Troca o título no ML (correção de moderação: título e foto precisam bater)."""
+    try:
+        saved = await ml.set_listing_title(session, listing_id, payload.title)
+    except ERRORS as exc:
+        raise _http(exc) from exc
+    return {"listing_id": listing_id, "title": saved}
+
+
 class FreeShippingIn(BaseModel):
     enabled: bool = True
 
