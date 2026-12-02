@@ -240,6 +240,15 @@ class MercadoLivre:
         )
         return data
 
+    async def update_user_product(
+        self, token: str, user_product_id: str, changes: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Anúncios no modelo User Products: alguns campos (ex.: family_name) moram no UP."""
+        data: dict[str, Any] = await self._request(
+            "PUT", f"/user-products/{user_product_id}", token=token, json=changes
+        )
+        return data
+
     # --- Pedidos e perguntas (chegam por notificação) ----------------------------------------
     async def get(self, token: str, resource: str) -> dict[str, Any]:
         """Lê o recurso avisado pela notificação (ex.: /orders/123, /questions/456)."""

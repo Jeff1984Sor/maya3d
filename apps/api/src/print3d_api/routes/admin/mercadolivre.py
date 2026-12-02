@@ -214,6 +214,25 @@ async def set_price(listing_id: int, payload: PriceIn, session: Session) -> Pric
     return PriceOut(listing_id=listing_id, price=saved)
 
 
+RAW_FIELDS = (
+    "id", "title", "family_name", "user_product_id", "status", "sub_status", "sold_quantity",
+    "catalog_listing", "catalog_product_id", "domain_id", "category_id", "tags", "listing_type_id",
+)  # fmt: skip
+
+
+@router.get("/listings/{listing_id}/raw")
+async def raw_item(listing_id: int, session: Session) -> dict[str, Any]:
+    """Campos-chave do anúncio como o ML guarda (diagnóstico de edição recusada)."""
+    try:
+        listing = await ml.published_listing(session, listing_id)
+        token = await ml.access_token(session)
+        client = await ml.client(session)
+        item = await client.get(token, f"/items/{listing.external_id}")
+    except ERRORS as exc:
+        raise _http(exc) from exc
+    return {k: item.get(k) for k in RAW_FIELDS}
+
+
 class TitleIn(BaseModel):
     title: str = Field(min_length=3, max_length=60)
 

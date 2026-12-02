@@ -727,6 +727,9 @@ async def _published(session: AsyncSession, listing_id: int) -> ChannelListing:
     return listing
 
 
+published_listing = _published  # usado pelas rotas de diagnóstico
+
+
 async def listing_attributes(session: AsyncSession, listing_id: int) -> dict[str, Any]:
     """Ficha técnica do anúncio: o que está preenchido, o que falta e a nota de qualidade do ML."""
     listing = await _published(session, listing_id)
@@ -795,9 +798,26 @@ async def set_listing_title(session: AsyncSession, listing_id: int, title: str) 
         current = await ml.get(token, f"/items/{listing.external_id}")
         # anúncio "User Products": o título é gerado pelo ML a partir de family_name
         field = "family_name" if current.get("family_name") else "title"
-        item = await ml.update_item(token, str(listing.external_id), {field: title})
+        tentativas: list[str] = []
+        item: dict[str, Any] = {}
+        try:
+            item = await ml.update_item(token, str(listing.external_id), {field: title})
+        except MercadoLivreError as first:
+            tentativas.append(f"item.{field}: {first} {' '.join(first.cause)}")
+            up = current.get("user_product_id")
+            if not up:
+                raise
+            try:
+                await ml.update_user_product(token, str(up), {"family_name": title})
+            except MercadoLivreError as second:
+                tentativas.append(f"user_product.family_name: {second} {' '.join(second.cause)}")
+                raise MLError(
+                    "o Mercado Livre recusou o título: " + " | ".join(tentativas)
+                ) from second
     except MercadoLivreError as exc:
         raise MLError("; ".join([f"o Mercado Livre recusou o título: {exc}", *exc.cause])) from exc
+    except MLError:
+        raise
     except Exception as exc:  # resposta inesperada do ML: devolve o motivo, não um 500 mudo
         log.exception("ml: troca de título falhou")
         raise MLError(f"falha inesperada ao trocar o título: {type(exc).__name__}: {exc}") from exc
