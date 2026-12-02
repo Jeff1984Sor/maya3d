@@ -109,7 +109,10 @@ class MercadoLivre:
         finally:
             if self._client is None:
                 await client.aclose()
-        data = res.json() if res.content else {}
+        try:
+            data = res.json() if res.content else {}
+        except ValueError:  # resposta que não é JSON (ex.: página de erro): não vira erro 500
+            data = {"message": res.text[:300]} if res.status_code >= 400 else {}
         if res.status_code >= 400:
             message = data.get("message") if isinstance(data, dict) else None
             raise MercadoLivreError(
