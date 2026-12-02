@@ -6,6 +6,7 @@ Notificações do ML não são assinadas: o que vale é o que a API do ML devolv
 (conferimos conta e aplicação antes de agir).
 """
 
+import asyncio
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -390,36 +391,39 @@ async def listing_health(session: AsyncSession) -> dict[str, Any]:
     rows = (
         await session.scalars(
             select(ChannelListing).where(
-                ChannelListing.channel == CHANNEL, ChannelListing.external_id.is_not(None)
+                ChannelListing.channel == CHANNEL,
+                ChannelListing.external_id.is_not(None),
+                ChannelListing.status != "encerrado",
             )
         )
     ).all()
     by_ext = {str(r.external_id): r for r in rows}
     items: list[dict[str, Any]] = []
-    ids = list(by_ext)
-    for i in range(0, len(ids), 20):
-        chunk = ids[i : i + 20]
-        res = await ml.get(
-            token,
-            f"/items?ids={','.join(chunk)}&attributes=id,title,status,sub_status,tags,price,health",
-        )
-        entries: list[dict[str, Any]] = res if isinstance(res, list) else []
-        for entry in entries:
-            body = entry.get("body") or {}
-            ext = str(body.get("id") or "")
-            if ext in by_ext:
-                items.append(
-                    {
-                        "listing_id": by_ext[ext].id,
-                        "external_id": ext,
-                        "title": body.get("title"),
-                        "status": body.get("status"),
-                        "sub_status": body.get("sub_status") or [],
-                        "tags": body.get("tags") or [],
-                        "price": body.get("price"),
-                        "health": body.get("health"),
-                    }
-                )
+    gate = asyncio.Semaphore(8)  # o multiget /items?ids= foi descontinuado pelo ML
+
+    async def fetch(ext: str) -> dict[str, Any]:
+        async with gate:
+            try:
+                return await ml.get(token, f"/items/{ext}")
+            except MercadoLivreError as exc:
+                return {"id": ext, "erro": str(exc)}
+
+    bodies = await asyncio.gather(*(fetch(e) for e in by_ext))
+    for body in bodies:
+        ext = str(body.get("id") or "")
+        if ext in by_ext:
+            items.append(
+                {
+                    "listing_id": by_ext[ext].id,
+                    "external_id": ext,
+                    "title": body.get("title"),
+                    "status": body.get("status"),
+                    "sub_status": body.get("sub_status") or [],
+                    "tags": body.get("tags") or [],
+                    "price": body.get("price"),
+                    "health": body.get("health"),
+                }
+            )
     infractions: list[dict[str, Any]] = []
     try:
         data = await ml.get(token, f"/moderations/infractions/{account.external_user_id}")
