@@ -792,7 +792,10 @@ async def set_listing_title(session: AsyncSession, listing_id: int, title: str) 
     token = await access_token(session)
     ml = await client(session)
     try:
-        item = await ml.update_item(token, str(listing.external_id), {"title": title})
+        current = await ml.get(token, f"/items/{listing.external_id}")
+        # anúncio "User Products": o título é gerado pelo ML a partir de family_name
+        field = "family_name" if current.get("family_name") else "title"
+        item = await ml.update_item(token, str(listing.external_id), {field: title})
     except MercadoLivreError as exc:
         raise MLError("; ".join([f"o Mercado Livre recusou o título: {exc}", *exc.cause])) from exc
     except Exception as exc:  # resposta inesperada do ML: devolve o motivo, não um 500 mudo
