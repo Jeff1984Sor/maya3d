@@ -79,11 +79,10 @@ def authorization_url(client_id: str, redirect_uri: str, state: str, challenge: 
 def _causes(data: Any) -> list[str]:
     if not isinstance(data, dict):
         return []
-    out = [
-        str(c.get("message") or c.get("code"))
-        for c in data.get("cause") or []
-        if isinstance(c, dict)
-    ]
+    causes = data.get("cause")
+    if not isinstance(causes, list):  # às vezes vem um número ou texto, não a lista documentada
+        return [str(causes)] if causes not in (None, "", []) else []
+    out = [str(c.get("message") or c.get("code")) for c in causes if isinstance(c, dict)]
     return [c for c in out if c and c != "None"]
 
 
