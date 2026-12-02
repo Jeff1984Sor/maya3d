@@ -379,6 +379,70 @@ async def handle_notification(session: AsyncSession, payload: dict[str, Any]) ->
     return f"ignorada: tópico {topic}"
 
 
+async def listing_health(session: AsyncSession) -> dict[str, Any]:
+    """Situação real dos anúncios no ML (status, sub_status, tags) + infrações abertas com
+    motivo e o que fazer. Base para corrigir anúncios 'fora da política'."""
+    account = await session.get(ChannelAccount, CHANNEL)
+    if account is None:
+        raise MLError("Mercado Livre não conectado", status=409)
+    token = await access_token(session)
+    ml = await client(session)
+    rows = (
+        await session.scalars(
+            select(ChannelListing).where(
+                ChannelListing.channel == CHANNEL, ChannelListing.external_id.is_not(None)
+            )
+        )
+    ).all()
+    by_ext = {str(r.external_id): r for r in rows}
+    items: list[dict[str, Any]] = []
+    ids = list(by_ext)
+    for i in range(0, len(ids), 20):
+        chunk = ids[i : i + 20]
+        res = await ml.get(
+            token,
+            f"/items?ids={','.join(chunk)}&attributes=id,title,status,sub_status,tags,price,health",
+        )
+        entries: list[dict[str, Any]] = res if isinstance(res, list) else []
+        for entry in entries:
+            body = entry.get("body") or {}
+            ext = str(body.get("id") or "")
+            if ext in by_ext:
+                items.append(
+                    {
+                        "listing_id": by_ext[ext].id,
+                        "external_id": ext,
+                        "title": body.get("title"),
+                        "status": body.get("status"),
+                        "sub_status": body.get("sub_status") or [],
+                        "tags": body.get("tags") or [],
+                        "price": body.get("price"),
+                        "health": body.get("health"),
+                    }
+                )
+    infractions: list[dict[str, Any]] = []
+    try:
+        data = await ml.get(token, f"/moderations/infractions/{account.external_user_id}")
+        raw = data.get("infractions") or data.get("results") or []
+        for inf in raw if isinstance(raw, list) else []:
+            ext = str(inf.get("element_id") or "")
+            infractions.append(
+                {
+                    "listing_id": by_ext[ext].id if ext in by_ext else None,
+                    "external_id": ext,
+                    "reason": inf.get("reason"),
+                    "remedy": inf.get("remedy"),
+                    "status": inf.get("current_status"),
+                    "sub_status": inf.get("sub_status"),
+                    "date": inf.get("infraction_date"),
+                    "filter": inf.get("filter_subgroup") or inf.get("name"),
+                }
+            )
+    except MercadoLivreError as exc:
+        infractions.append({"erro": str(exc)})
+    return {"items": items, "infractions": infractions}
+
+
 _last_sync: datetime | None = None
 
 

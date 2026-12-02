@@ -86,6 +86,15 @@ async def connect(session: Session, redis: Redis) -> dict[str, str]:
         raise _http(exc) from exc
 
 
+@router.get("/health")
+async def health(session: Session) -> dict[str, Any]:
+    """Status real de cada anúncio no ML + infrações (motivo e correção pedida)."""
+    try:
+        return await ml.listing_health(session)
+    except ERRORS as exc:
+        raise _http(exc) from exc
+
+
 @router.post("/orders/sync")
 async def sync_orders(session: Session, auto: bool = False) -> dict[str, Any]:
     """Importa vendas pagas dos últimos 7 dias que não chegaram pela notificação.
