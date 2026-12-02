@@ -795,7 +795,10 @@ async def set_listing_title(session: AsyncSession, listing_id: int, title: str) 
         item = await ml.update_item(token, str(listing.external_id), {"title": title})
     except MercadoLivreError as exc:
         raise MLError("; ".join([f"o Mercado Livre recusou o título: {exc}", *exc.cause])) from exc
-    saved = str(item.get("title") or title)
+    except Exception as exc:  # resposta inesperada do ML: devolve o motivo, não um 500 mudo
+        log.exception("ml: troca de título falhou")
+        raise MLError(f"falha inesperada ao trocar o título: {type(exc).__name__}: {exc}") from exc
+    saved = str(item.get("title") or title) if isinstance(item, dict) else title
     await audit.record(
         session,
         actor="admin",

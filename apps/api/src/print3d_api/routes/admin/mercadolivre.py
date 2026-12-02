@@ -225,6 +225,8 @@ async def set_title(listing_id: int, payload: TitleIn, session: Session) -> dict
         saved = await ml.set_listing_title(session, listing_id, payload.title)
     except ERRORS as exc:
         raise _http(exc) from exc
+    except Exception as exc:  # diagnóstico: o painel/robô vê o motivo em vez de um 500 mudo
+        raise HTTPException(500, f"{type(exc).__name__}: {str(exc)[:300]}") from exc
     return {"listing_id": listing_id, "title": saved}
 
 
