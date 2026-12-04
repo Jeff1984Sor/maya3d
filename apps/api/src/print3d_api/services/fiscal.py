@@ -99,7 +99,16 @@ async def current_ambiente(session: AsyncSession) -> int:
     return ambiente(await _values(session))
 
 
-def serie(values: dict[str, str]) -> int:
+# Canais com série própria (numeração separada): o TikTok Shop pede série diferente da usada
+# nos outros canais. Valor em Integrações; sem valor, o padrão abaixo.
+SERIE_POR_CANAL = {"tiktok": ("FISCAL_SERIE_TIKTOK", 2)}
+
+
+def serie(values: dict[str, str], channel: str | None = None) -> int:
+    if channel in SERIE_POR_CANAL:
+        key, default = SERIE_POR_CANAL[channel]
+        raw = values.get(key, "")
+        return int(raw) if raw.isdigit() else default
     raw = values.get("FISCAL_SERIE", "")
     return int(raw) if raw.isdigit() else 1
 
@@ -122,13 +131,17 @@ def _cert_info(cert: Certificado) -> dict[str, Any]:
     }
 
 
-async def next_number(session: AsyncSession, values: dict[str, str]) -> int:
+async def next_number(
+    session: AsyncSession, values: dict[str, str], channel: str | None = None
+) -> int:
+    s = serie(values, channel)
     last = await session.scalar(
         select(func.max(FiscalInvoice.number)).where(
-            FiscalInvoice.ambiente == ambiente(values), FiscalInvoice.serie == serie(values)
+            FiscalInvoice.ambiente == ambiente(values), FiscalInvoice.serie == s
         )
     )
-    start = values.get("FISCAL_NUMERO_INICIAL", "")
+    # o número inicial configurado vale só para a série principal
+    start = values.get("FISCAL_NUMERO_INICIAL", "") if s == serie(values) else ""
     return max(int(start) if start.isdigit() else 1, (last or 0) + 1)
 
 
@@ -345,6 +358,9 @@ async def prefill(session: AsyncSession, order: Order, cep: CepProvider) -> dict
         r.bairro = str(addr.get("district") or "")
         r.municipio = str(addr.get("city") or "")
         r.uf = str(addr.get("uf") or "")
+        # marketplace sem cadastro de cliente (TikTok): nome e CPF vêm junto do endereço do pedido
+        r.nome = r.nome or str(addr.get("name") or "")
+        r.documento = r.documento or so_digitos(str(addr.get("document") or ""))
     r = await _complete_address(r, cep)
     return {"recipient": r.as_dict(), "missing": r.missing(), "note": note}
 
@@ -435,8 +451,8 @@ async def _reserve(session: AsyncSession, order: Order, values: dict[str, str]) 
     inv = FiscalInvoice(
         order_id=order.id,
         ambiente=ambiente(values),
-        serie=serie(values),
-        number=await next_number(session, values),
+        serie=serie(values, order.channel),
+        number=await next_number(session, values, order.channel),
         status="processando",
         total=Decimal(0),
         recipient={},

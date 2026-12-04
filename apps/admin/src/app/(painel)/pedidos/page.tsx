@@ -15,7 +15,10 @@ type Customer = { id: number; name: string };
 
 export default async function PedidosPage({ searchParams }: { searchParams: Promise<{ erro?: string }> }) {
   // busca ativa no ML (cobre notificação perdida); no máximo a cada 5 min, falha não trava a página
-  await api.post("/mercadolivre/orders/sync?auto=true", {}).catch(() => null);
+  await Promise.all([
+    api.post("/mercadolivre/orders/sync?auto=true", {}).catch(() => null),
+    api.post("/tiktok/orders/sync?auto=true", {}).catch(() => null),
+  ]);
   const [orders, customers, materials, products] = await Promise.all([
     api.get<OrderSummary[]>("/orders"),
     api.get<Customer[]>("/customers"),

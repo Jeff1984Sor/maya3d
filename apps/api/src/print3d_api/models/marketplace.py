@@ -25,6 +25,8 @@ class ChannelAccount(TimestampMixin, Base):
     refresh_token_enc: Mapped[str] = mapped_column(Text)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(20), default="conectada")  # conectada | erro
+    # dados do canal que não são segredo (ex.: shop_cipher do TikTok Shop)
+    extra: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
 
 class ChannelListing(IdMixin, TimestampMixin, Base):

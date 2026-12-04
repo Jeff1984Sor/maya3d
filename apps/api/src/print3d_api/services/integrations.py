@@ -127,6 +127,13 @@ FIELDS: tuple[Field, ...] = (
         hint="vazio = produção; teste: https://partner.test-stable.shopeemobile.com",
     ),
     Field(
+        "TIKTOK_APP_KEY",
+        "tiktok",
+        "App Key",
+        hint="partner.tiktokshop.com → App & Service → seu app",
+    ),
+    Field("TIKTOK_APP_SECRET", "tiktok", "App Secret", secret=True),
+    Field(
         "MELHORENVIO_TOKEN",
         "frete",
         "Token do Melhor Envio",
@@ -184,6 +191,12 @@ FIELDS: tuple[Field, ...] = (
     Field("FISCAL_BAIRRO", "notafiscal", "Bairro"),
     Field("FISCAL_FONE", "notafiscal", "Telefone (opcional)"),
     Field("FISCAL_SERIE", "notafiscal", "Série", hint="normalmente 1"),
+    Field(
+        "FISCAL_SERIE_TIKTOK",
+        "notafiscal",
+        "Série das notas do TikTok Shop",
+        hint="vazio = 2 (numeração própria, separada da série principal)",
+    ),
     Field(
         "FISCAL_NUMERO_INICIAL",
         "notafiscal",

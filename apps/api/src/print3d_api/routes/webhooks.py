@@ -12,7 +12,7 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from print3d_api.db.session import get_session
-from print3d_api.services import integrations, mercadolivre, payments, shopee, whatsapp
+from print3d_api.services import integrations, mercadolivre, payments, shopee, tiktok, whatsapp
 from print3d_channels.mercadopago import verify_signature as verify_mp_signature
 from print3d_notify.meta import (
     WhatsAppSettings,
@@ -130,6 +130,33 @@ async def shopee_events(
         return {"status": "ignorada"}
     if isinstance(payload, dict):
         background.add_task(_shopee_process, request.app.state, payload)
+    return {"status": "recebida"}
+
+
+async def _tiktok_process(app_state: Any, payload: dict[str, Any]) -> None:
+    async with app_state.session_factory() as session:
+        try:
+            result = await tiktok.handle_webhook(session, payload)
+            log.info("webhook TikTok", extra={"tipo": payload.get("type"), "resultado": result})
+        except Exception:
+            await session.rollback()
+            log.exception("falha ao tratar webhook do TikTok Shop")
+
+
+@router.post("/tiktok")
+async def tiktok_events(
+    request: Request, background: BackgroundTasks, session: Session
+) -> dict[str, str]:
+    """Webhook assinado (Authorization = HMAC do app_key + corpo). Responde já; trabalha depois."""
+    raw = await request.body()
+    if not await tiktok.verify(session, raw, request.headers.get("authorization")):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "assinatura inválida")
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return {"status": "ignorada"}
+    if isinstance(payload, dict):
+        background.add_task(_tiktok_process, request.app.state, payload)
     return {"status": "recebida"}
 
 

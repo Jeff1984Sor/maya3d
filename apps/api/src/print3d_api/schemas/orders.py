@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-Channel = Literal["site", "mercadolivre", "shopee", "manual"]
+Channel = Literal["site", "mercadolivre", "shopee", "tiktok", "manual"]
 
 
 class CustomerIn(BaseModel):

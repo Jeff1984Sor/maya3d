@@ -6,6 +6,7 @@ from enum import StrEnum
 class SalesChannel(StrEnum):
     MERCADO_LIVRE = "mercadolivre"
     SHOPEE = "shopee"
+    TIKTOK = "tiktok"
     SITE = "site"
 
     @property

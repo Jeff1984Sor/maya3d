@@ -13,8 +13,10 @@ from print3d_api.deps import get_queue
 from print3d_api.services import fiscal
 from print3d_api.services import mercadolivre as ml
 from print3d_api.services import shopee as sp
+from print3d_api.services import tiktok as tk
 from print3d_channels.mercadolivre import MercadoLivreError
 from print3d_channels.shopee import ShopeeError
+from print3d_channels.tiktok import TikTokError
 
 router = APIRouter(prefix="/v1/channels", tags=["canais"])
 
@@ -60,6 +62,22 @@ async def shopee_callback(
     except (sp.ShopeeServiceError, ShopeeError) as exc:
         return _page("Não deu para conectar", str(exc), 400)
     return _page("Shopee conectada ✅", f"Loja {name}. Pode fechar esta aba.")
+
+
+@router.get("/tiktok/callback", response_class=HTMLResponse)
+async def tiktok_callback(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    redis: Annotated[ArqRedis, Depends(get_queue)],
+    code: Annotated[str | None, Query(max_length=300)] = None,
+    state: Annotated[str | None, Query(max_length=100)] = None,
+) -> HTMLResponse:
+    if not code or not state:
+        return _page("Conexão cancelada", "Volte ao painel e tente de novo.", 400)
+    try:
+        name = await tk.finish_connect(session, redis, code, state)
+    except (tk.TikTokServiceError, TikTokError) as exc:
+        return _page("Não deu para conectar", str(exc), 400)
+    return _page("TikTok Shop conectado ✅", f"Loja {name}. Pode fechar esta aba.")
 
 
 @router.get("/etiqueta/{token}", response_model=None)

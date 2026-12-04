@@ -47,6 +47,12 @@ const GROUPS = [
     next: { href: "/shopee", label: "conectar loja →" },
   },
   {
+    id: "tiktok",
+    title: "TikTok Shop",
+    help: "Crie um app no TikTok Shop Partner Center e cole a App Key e o App Secret. Depois conecte a loja na página TikTok Shop.",
+    next: { href: "/tiktok", label: "conectar loja →" },
+  },
+  {
     id: "frete",
     title: "Frete (Melhor Envio)",
     help: "Cotação automática de Correios e transportadoras para fora de Sorocaba. Gere o token no painel do Melhor Envio e preencha também o CEP de origem em Operação.",

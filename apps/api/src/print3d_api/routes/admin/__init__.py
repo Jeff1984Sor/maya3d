@@ -31,6 +31,7 @@ from print3d_api.routes.admin import (
     pricing,
     products,
     shopee,
+    tiktok,
 )
 from print3d_api.routes.admin.crud import crud_router
 from print3d_api.schemas.admin import (
@@ -143,6 +144,7 @@ router.include_router(library.router)
 router.include_router(content.router)
 router.include_router(mercadolivre.router)
 router.include_router(shopee.router)
+router.include_router(tiktok.router)
 router.include_router(payments.router)
 router.include_router(
     crud_router(
