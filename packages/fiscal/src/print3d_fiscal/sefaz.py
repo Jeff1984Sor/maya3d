@@ -158,7 +158,12 @@ class Sefaz:
             async with self._cliente() as http:
                 res = await http.post(url, content=envelope.encode("utf-8"), headers=cabecalho)
         except (httpx.ProxyError, httpx.ConnectError) as exc:
-            if self._proxy:
+            # só é "túnel fechado" se a falha foi chegar no túnel; queda/TLS na SEFAZ é outra coisa
+            texto = str(exc).lower()
+            fechado = isinstance(exc, httpx.ProxyError) or any(
+                m in texto for m in ("refused", "all connection attempts failed")
+            )
+            if self._proxy and fechado:
                 raise SefazError(
                     "túnel até a SEFAZ fechado: abra o túnel no seu computador e tente de novo"
                 ) from exc
