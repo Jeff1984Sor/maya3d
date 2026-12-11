@@ -5,7 +5,7 @@ description = "Emissor próprio de NF-e (modelo 55): XML 4.00, assinatura e web 
 requires-python = ">=3.12"
 dependencies = [
     "cryptography>=44.0",
-    "httpx>=0.28",
+    "httpx[socks]>=0.28",
     "reportlab>=4.2,<5",
 ]
 

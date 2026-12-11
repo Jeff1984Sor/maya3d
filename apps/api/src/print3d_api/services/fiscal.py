@@ -196,13 +196,24 @@ def default_transmissor(cert: Certificado, amb: int) -> Transmissor:
     return Sefaz(cert, ambiente=amb)
 
 
+def _abrir(
+    factory: TransmissorFactory, cert: Certificado, amb: int, values: dict[str, str]
+) -> Transmissor:
+    """Transmissor real com a saída configurada em Integrações (FISCAL_PROXY, ex.: túnel por um
+    IP brasileiro quando a SEFAZ recusa o IP do servidor); testes injetam a própria fábrica."""
+    proxy = (values.get("FISCAL_PROXY") or "").strip() or None
+    if factory is default_transmissor and proxy:
+        return Sefaz(cert, ambiente=amb, proxy=proxy)
+    return factory(cert, amb)
+
+
 async def sefaz_status(
     session: AsyncSession, factory: TransmissorFactory = default_transmissor
 ) -> dict[str, Any]:
     values = await _values(session)
     cert = _certificate(values)
     try:
-        ret = await factory(cert, ambiente(values)).status()
+        ret = await _abrir(factory, cert, ambiente(values), values).status()
     except SefazError as exc:
         raise FiscalError(str(exc), status=502) from exc
     return {"cstat": ret.cstat, "motivo": ret.motivo, "online": ret.cstat == "107"}
@@ -554,7 +565,7 @@ async def emit(
     await session.commit()  # número e chave gravados ANTES de transmitir
 
     try:
-        ret = await factory(cert, inv.ambiente).autorizar(montada.xml)
+        ret = await _abrir(factory, cert, inv.ambiente, values).autorizar(montada.xml)
     except SefazError as exc:
         inv.status, inv.motivo = "sem_resposta", str(exc)
         await session.commit()
@@ -618,9 +629,10 @@ async def consult(
         raise FiscalError("nota não existe", status=404)
     order = await session.get(Order, inv.order_id)
     assert order is not None
-    cert = _certificate(await _values(session))
+    values = await _values(session)
+    cert = _certificate(values)
     try:
-        ret = await factory(cert, inv.ambiente).consultar(inv.chave)
+        ret = await _abrir(factory, cert, inv.ambiente, values).consultar(inv.chave)
     except SefazError as exc:
         raise FiscalError(str(exc), status=502) from exc
     was = inv.status
@@ -648,9 +660,10 @@ async def cancel(
         raise FiscalError("nota não existe", status=404)
     if inv.status != "autorizada" or not inv.protocolo:
         raise FiscalError("só dá para cancelar nota autorizada")
-    cert = _certificate(await _values(session))
+    values = await _values(session)
+    cert = _certificate(values)
     try:
-        ret = await factory(cert, inv.ambiente).cancelar(
+        ret = await _abrir(factory, cert, inv.ambiente, values).cancelar(
             inv.chave, inv.protocolo, justificativa, datetime.now(BRT).replace(microsecond=0)
         )
     except ValueError as exc:

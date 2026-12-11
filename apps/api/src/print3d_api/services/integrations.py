@@ -198,6 +198,12 @@ FIELDS: tuple[Field, ...] = (
         hint="vazio = 2 (numeração própria, separada da série principal)",
     ),
     Field(
+        "FISCAL_PROXY",
+        "notafiscal",
+        "Saída para a SEFAZ (túnel)",
+        hint="vazio = direto. Pelo túnel do seu computador: socks5://host.docker.internal:1080",
+    ),
+    Field(
         "FISCAL_NUMERO_INICIAL",
         "notafiscal",
         "Próximo número de nota",

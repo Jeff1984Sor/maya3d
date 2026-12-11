@@ -117,6 +117,7 @@ class Sefaz:
         uf: str = "SP",
         timeout: float = 40.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        proxy: str | None = None,
     ) -> None:
         if (uf.upper(), ambiente) not in HOSTS:
             raise SefazError(f"SEFAZ {uf} (ambiente {ambiente}) não atendida")
@@ -130,11 +131,15 @@ class Sefaz:
         self.cuf = CUF[self.uf]
         self._timeout = timeout
         self._transport = transport
+        # saída alternativa (ex.: túnel SOCKS por um IP brasileiro): o TLS continua ponta a ponta
+        self._proxy = proxy
 
     def _cliente(self) -> httpx.AsyncClient:
         if self._transport is not None:
             return httpx.AsyncClient(transport=self._transport, timeout=self._timeout)
-        return httpx.AsyncClient(verify=self.cert.contexto_tls(), timeout=self._timeout)
+        return httpx.AsyncClient(
+            verify=self.cert.contexto_tls(), timeout=self._timeout, proxy=self._proxy
+        )
 
     async def _chamar(self, servico: str, dados: str) -> tuple[str, ET.Element]:
         arquivo, nome, operacao = SERVICOS[servico]
@@ -152,6 +157,12 @@ class Sefaz:
         try:
             async with self._cliente() as http:
                 res = await http.post(url, content=envelope.encode("utf-8"), headers=cabecalho)
+        except (httpx.ProxyError, httpx.ConnectError) as exc:
+            if self._proxy:
+                raise SefazError(
+                    "túnel até a SEFAZ fechado: abra o túnel no seu computador e tente de novo"
+                ) from exc
+            raise SefazError(f"sem resposta da SEFAZ ({type(exc).__name__}: {exc})") from exc
         except httpx.HTTPError as exc:
             raise SefazError(f"sem resposta da SEFAZ ({type(exc).__name__}: {exc})") from exc
         texto = res.text

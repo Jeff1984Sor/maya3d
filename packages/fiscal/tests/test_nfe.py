@@ -331,3 +331,13 @@ def test_danfe_pdf(pfx_b64: str) -> None:
     assert pdf.startswith(b"%PDF")
     assert len(pdf) > 3000
     assert gerar_danfe(nfe_proc(nota.xml, prot), cancelada=True).startswith(b"%PDF")
+
+
+async def test_tunel_fechado_vira_aviso_claro(pfx_b64: str) -> None:
+    """Com saída por túnel (SOCKS) e o túnel desligado, o dono lê 'abra o túnel', não um timeout."""
+    from print3d_fiscal import SefazError
+
+    cert = carregar_pfx_base64(pfx_b64, "senha123")
+    sefaz = Sefaz(cert, ambiente=2, proxy="socks5://127.0.0.1:9", timeout=5)
+    with pytest.raises(SefazError, match="túnel"):
+        await sefaz.status()
