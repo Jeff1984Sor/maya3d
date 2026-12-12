@@ -7,6 +7,7 @@ class SalesChannel(StrEnum):
     MERCADO_LIVRE = "mercadolivre"
     SHOPEE = "shopee"
     TIKTOK = "tiktok"
+    AMAZON = "amazon"
     SITE = "site"
 
     @property

@@ -11,6 +11,7 @@ def test_metas_somam_720_e_cobrem_todos_os_nichos() -> None:
 def test_marketplaces() -> None:
     assert SalesChannel.MERCADO_LIVRE.is_marketplace
     assert SalesChannel.SHOPEE.is_marketplace
+    assert SalesChannel.AMAZON.is_marketplace
     assert not SalesChannel.SITE.is_marketplace
 
 

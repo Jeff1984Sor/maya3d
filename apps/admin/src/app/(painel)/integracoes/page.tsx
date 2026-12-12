@@ -53,6 +53,12 @@ const GROUPS = [
     next: { href: "/tiktok", label: "conectar loja →" },
   },
   {
+    id: "amazon",
+    title: "Amazon",
+    help: "Crie o aplicativo no portal do desenvolvedor da Amazon (SP-API), autorize na sua própria conta e cole os dados aqui. Depois teste a conexão na página Amazon.",
+    next: { href: "/amazon", label: "testar conexão →" },
+  },
+  {
     id: "frete",
     title: "Frete (Melhor Envio)",
     help: "Cotação automática de Correios e transportadoras para fora de Sorocaba. Gere o token no painel do Melhor Envio e preencha também o CEP de origem em Operação.",

@@ -1,0 +1,424 @@
+"""Amazon na operação: testar a conexão, ver a prévia de um anúncio e publicar uma variante.
+
+A prévia usa a validação oficial da Amazon (VALIDATION_PREVIEW), que não publica nada. As travas
+são as do catálogo: produto ativo, Guardião e licença aprovados. O preço é o do canal "amazon" na
+tabela de tarifas, pelo motor de preço. Nenhum dado pessoal de comprador passa por aqui.
+"""
+
+import logging
+import re
+from dataclasses import asdict, dataclass
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from print3d_api.models import ChannelCopy, ChannelListing, Design, Product, Variant
+from print3d_api.services import audit, catalog, content, integrations, media, mercadolivre
+from print3d_channels.amazon import (
+    GENERIC_BRAND_BR,
+    MARKETPLACE_BR,
+    PRODUCT_URL_BR,
+    SKU_MAX,
+    AmazonError,
+    AmazonProvider,
+    Attributes,
+    ProductType,
+    SellingPartner,
+    Submission,
+    extra_attributes,
+    fit_to_schema,
+    listing_attributes,
+    missing_attributes,
+    parse_issues,
+)
+
+log = logging.getLogger("print3d.amazon")
+CHANNEL = "amazon"
+DEFAULT_STOCK = 50  # sob encomenda: estoque "virtual" do anúncio
+MATERIAL = "Plástico"
+TITLE_MAX = 200
+CREDENTIALS = (
+    "AMAZON_CLIENT_ID",
+    "AMAZON_CLIENT_SECRET",
+    "AMAZON_REFRESH_TOKEN",
+    "AMAZON_SELLER_ID",
+)
+GTIN_EXEMPTION = "supplier_declared_has_product_identifier_exemption"
+
+
+class AmazonServiceError(Exception):
+    def __init__(self, message: str, *, status: int = 422) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+async def _settings(session: AsyncSession) -> dict[str, str]:
+    values = await integrations.load(session)
+    keys = (*CREDENTIALS, "AMAZON_BRAND", "AMAZON_HANDLING_DAYS", "PUBLIC_STORE_URL")
+    return {k: (values.get(k) or integrations.env_value(k) or "").strip() for k in keys}
+
+
+async def client(session: AsyncSession) -> AmazonProvider:
+    s = await _settings(session)
+    if not all(s[k] for k in CREDENTIALS):
+        raise AmazonServiceError(
+            "Amazon não configurada: preencha Client ID, Client Secret, Refresh Token e ID do "
+            "vendedor em Integrações",
+            status=503,
+        )
+    return SellingPartner(*(s[k] for k in CREDENTIALS))
+
+
+def _handling_days(s: dict[str, str]) -> int | None:
+    raw = s["AMAZON_HANDLING_DAYS"]
+    return (int(raw) or None) if raw.isdecimal() else None
+
+
+# --- Conexão ---------------------------------------------------------------------------------
+async def status(session: AsyncSession) -> dict[str, Any]:
+    s = await _settings(session)
+    return {
+        "configured": all(s[k] for k in CREDENTIALS),
+        "brand": s["AMAZON_BRAND"] or GENERIC_BRAND_BR,
+        "handling_days": _handling_days(s),
+        "pictures_ready": s["PUBLIC_STORE_URL"].startswith("https://"),
+    }
+
+
+async def check_connection(session: AsyncSession) -> dict[str, Any]:
+    """Chama a Amazon de verdade: confere as chaves e se a conta vende no Brasil."""
+    accounts = await (await client(session)).participations()
+    br = next((p for p in accounts if p.marketplace_id == MARKETPLACE_BR), None)
+    if br is None or not br.participating:
+        raise AmazonServiceError("as chaves funcionam, mas a conta não vende na Amazon Brasil")
+    return {"store": br.store_name, "suspended": br.suspended}
+
+
+# --- Montagem --------------------------------------------------------------------------------
+async def _variant(session: AsyncSession, variant_id: int) -> tuple[Variant, Product, Design]:
+    variant = await session.get(Variant, variant_id)
+    product = await session.get(Product, variant.product_id) if variant else None
+    design = await session.get(Design, product.design_id) if product else None
+    if variant is None or product is None or design is None:
+        raise AmazonServiceError("variante não existe", status=404)
+    if product.guardian_status != "aprovado":
+        raise AmazonServiceError("o Guardião não aprovou este produto: não dá para anunciar")
+    if design.ip_status != "aprovado":
+        raise AmazonServiceError("a licença do modelo 3D não está aprovada: não dá para anunciar")
+    if product.status != "ativo":
+        raise AmazonServiceError("o produto não está ativo: ative antes de anunciar")
+    if len(variant.sku) > SKU_MAX:
+        raise AmazonServiceError(f"o SKU passa de {SKU_MAX} caracteres, limite da Amazon")
+    return variant, product, design
+
+
+async def _texts(
+    session: AsyncSession, product: Product, design: Design, variant: Variant
+) -> tuple[str, str, list[str]]:
+    """Título, descrição e tópicos: texto da Amazon aprovado no Redator; senão o do produto."""
+    row = await session.scalar(
+        select(ChannelCopy).where(
+            ChannelCopy.product_id == product.id,
+            ChannelCopy.channel == CHANNEL,
+            ChannelCopy.status == "aprovado",
+        )
+    )
+    title = row.title if row else product.title
+    if variant.size_label and variant.size_label.lower() not in title.lower():
+        title = f"{title} {variant.size_label}"
+    # prazo fica fora do texto: na Amazon ele é um campo do estoque
+    facts = [
+        line
+        for line in mercadolivre.details_block(variant, None).split("\n")
+        if not line.startswith("PRAZO:")
+    ]
+    parts = [(row.description if row else product.description) or product.title, "\n".join(facts)]
+    parts += list(product.disclaimers or [])
+    if product.attribution_required and design.attribution_text:
+        parts.append(design.attribution_text)
+    bullets = list(row.bullets) if row else []
+    if not bullets:
+        sizes = [f[2:] for f in facts if f.startswith("- ")]
+        bullets = [f"Medidas aproximadas: {'; '.join(sizes)}"] if sizes else []
+        bullets += [f for f in facts if f.startswith(("MATERIAL:", "CUIDADOS:"))]
+    return title[:TITLE_MAX], "\n\n".join(parts), bullets
+
+
+async def _pictures(session: AsyncSession, base: str, product_id: int) -> list[str]:
+    if not base.startswith("https://"):
+        raise AmazonServiceError("as fotos precisam do endereço HTTPS da loja (Integrações)")
+    images = await content.images_of(session, product_id)
+    if not images:
+        raise AmazonServiceError("envie ao menos uma foto do produto antes de anunciar")
+    # a Amazon não lista WebP entre os formatos: a loja entrega a mesma foto em .jpg
+    keys = [re.sub(r"\.webp$", ".jpg", i.key) for i in images]
+    return [f"{base.rstrip('/')}{media.public_url(k)}" for k in keys]
+
+
+async def channel_quote(session: AsyncSession, variant: Variant) -> dict[str, Any]:
+    """Cotação do canal "amazon" pelo motor de preço (tarifa da tabela, nunca do código)."""
+    result = await catalog.quote_variant(session, variant.product_id, variant.id, [CHANNEL])
+    if not result.ready:
+        raise AmazonServiceError(f"sem preço calculado: {result.reason}")
+    quote = next((q for q in result.quotes if q["channel"] == CHANNEL), None)
+    if quote is None or not quote.get("price"):
+        raise AmazonServiceError(
+            'sem preço para a Amazon: cadastre a comissão do canal "amazon" em Tarifas '
+            f"({(quote or {}).get('error') or 'tarifa ausente'})"
+        )
+    return dict(quote)
+
+
+@dataclass(frozen=True)
+class Draft:
+    variant: Variant
+    product: Product
+    title: str
+    price: Decimal
+    quote: dict[str, Any] | None  # None quando o preço foi informado à mão
+    product_type: str
+    options: list[ProductType]
+    attributes: Attributes
+    missing: list[dict[str, Any]]
+
+
+async def _draft(
+    session: AsyncSession,
+    amazon: AmazonProvider,
+    variant_id: int,
+    price: Decimal | None,
+    product_type: str | None,
+    extra: dict[str, str],
+) -> Draft:
+    variant, product, design = await _variant(session, variant_id)
+    s = await _settings(session)
+    handling = _handling_days(s)
+    if handling is None:  # sem isto a Amazon prometeria ao cliente o prazo padrão dela
+        raise AmazonServiceError("preencha o prazo de preparo da Amazon (dias) em Integrações")
+    quote = None
+    if price is None:
+        quote = await channel_quote(session, variant)
+        price = Decimal(str(quote["price"]))
+    title, description, bullets = await _texts(session, product, design, variant)
+    pictures = await _pictures(session, s["PUBLIC_STORE_URL"], product.id)
+    options: list[ProductType] = []
+    if not product_type:
+        options = await amazon.search_product_types(title)
+        if not options:
+            raise AmazonServiceError(
+                "a Amazon não sugeriu tipo de produto para este título: informe o tipo"
+            )
+        product_type = options[0].name
+    schema = await amazon.product_type_schema(product_type)
+    known = listing_attributes(
+        title=title,
+        description=description,
+        bullets=bullets,
+        brand=s["AMAZON_BRAND"] or GENERIC_BRAND_BR,
+        sku=variant.sku,
+        price=price,
+        quantity=DEFAULT_STOCK,
+        pictures=pictures,
+        lead_time_days=handling,
+        dims_mm=variant.dims_mm,
+        weight_g=sum(float(g) for g in (variant.grams_by_material or {}).values()) or None,
+        material=MATERIAL,
+    )
+    attributes = fit_to_schema(schema, {**known, **extra_attributes(schema, extra)})
+    return Draft(
+        variant=variant,
+        product=product,
+        title=title,
+        price=price,
+        quote=quote,
+        product_type=product_type,
+        options=options,
+        attributes=attributes,
+        missing=missing_attributes(schema, attributes),
+    )
+
+
+async def _fee(
+    amazon: AmazonProvider, price: Decimal, *, sku: str | None = None, asin: str | None = None
+) -> Decimal | None:
+    """Tarifa estimada pela Amazon; sem estimativa, segue sem ela."""
+    try:
+        return await amazon.fee_estimate(price, sku=sku, asin=asin)
+    except AmazonError as exc:
+        log.info("tarifa da Amazon indisponível", extra={"motivo": str(exc)})
+        return None
+
+
+# --- Prévia ----------------------------------------------------------------------------------
+async def preview(
+    session: AsyncSession,
+    variant_id: int,
+    *,
+    price: Decimal | None = None,
+    product_type: str | None = None,
+    attributes: dict[str, str] | None = None,
+    amazon: AmazonProvider | None = None,
+) -> dict[str, Any]:
+    """Monta o anúncio e pede a validação da Amazon. Não publica nem grava nada."""
+    amazon = amazon or await client(session)
+    d = await _draft(session, amazon, variant_id, price, product_type, attributes or {})
+    check = await amazon.put_listing(
+        d.variant.sku, d.product_type, d.attributes, validate_only=True
+    )
+    warnings: list[str] = []
+    if GTIN_EXEMPTION not in d.attributes:
+        warnings.append("este tipo de produto não tem o campo de isenção de GTIN")
+    fee: Decimal | None = None
+    source = "amazon"
+    if check.asin:
+        warnings += [f"venda restrita: {r}" for r in await amazon.restrictions(check.asin)]
+        fee = await _fee(amazon, d.price, asin=check.asin)
+    if fee is None and d.quote:
+        fee = Decimal(str(d.quote["commission"])) + Decimal(str(d.quote["fixed_fee"]))
+        source = "tabela"
+    return {
+        "variant_id": d.variant.id,
+        "sku": d.variant.sku,
+        "title": d.title,
+        "price": str(d.price),
+        "fee": str(fee) if fee is not None else None,
+        "fee_source": source if fee is not None else None,
+        "product_type": d.product_type,
+        "product_type_options": [asdict(o) for o in d.options],
+        "valid": check.ok,
+        "asin": check.asin,
+        "issues": [asdict(i) for i in check.issues],
+        "missing": d.missing,
+        "warnings": warnings,
+        "payload": {
+            "productType": d.product_type,
+            "requirements": "LISTING",
+            "attributes": d.attributes,
+        },
+    }
+
+
+async def preview_batch(session: AsyncSession, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Prévia de várias variantes, uma por vez (limite de chamadas da Amazon) e com um só login.
+    Item com problema volta com `error` e não interrompe os outros."""
+    amazon = await client(session)
+    out: list[dict[str, Any]] = []
+    for item in items:
+        try:
+            out.append({**await preview(session, **item, amazon=amazon), "error": None})
+        except (AmazonServiceError, AmazonError) as exc:
+            out.append({"variant_id": item["variant_id"], "valid": False, "error": str(exc)})
+    return out
+
+
+# --- Publicação ------------------------------------------------------------------------------
+async def _submit(amazon: AmazonProvider, d: Draft) -> tuple[Submission | None, str | None]:
+    """Valida, confere restrições e só então envia. Devolve (envio aceito, motivo da recusa)."""
+    try:
+        sub = await amazon.put_listing(
+            d.variant.sku, d.product_type, d.attributes, validate_only=True
+        )
+        if sub.ok and sub.asin and (blocked := await amazon.restrictions(sub.asin)):
+            return None, "venda restrita pela Amazon: " + "; ".join(blocked)
+        if sub.ok:
+            sub = await amazon.put_listing(
+                d.variant.sku, d.product_type, d.attributes, validate_only=False
+            )
+    except AmazonError as exc:
+        return None, str(exc)
+    if sub.ok:
+        return sub, None
+    return None, "; ".join(sub.errors) or f"a Amazon respondeu {sub.status or 'sem situação'}"
+
+
+async def publish(
+    session: AsyncSession,
+    variant_id: int,
+    *,
+    price: Decimal | None = None,
+    product_type: str | None = None,
+    attributes: dict[str, str] | None = None,
+) -> ChannelListing:
+    """Valida e envia UM anúncio. O SKU é a chave: enviar de novo atualiza, nunca duplica."""
+    amazon = await client(session)
+    d = await _draft(session, amazon, variant_id, price, product_type, attributes or {})
+    listing = await session.scalar(
+        select(ChannelListing).where(
+            ChannelListing.channel == CHANNEL, ChannelListing.variant_id == d.variant.id
+        )
+    )
+    if listing is None:
+        listing = ChannelListing(
+            product_id=d.product.id,
+            variant_id=d.variant.id,
+            channel=CHANNEL,
+            price=d.price,
+            status="rascunho",
+        )
+        session.add(listing)
+    sent, error = await _submit(amazon, d)
+    if sent:
+        listing.external_id = d.variant.sku
+        listing.category_id = d.product_type[:40]
+        listing.price = d.price
+        # aceito não é publicado: a Amazon processa e a situação vem em refresh()
+        listing.status = "processando"
+        listing.last_error = None
+        if sent.asin:
+            listing.permalink = f"{PRODUCT_URL_BR}{sent.asin}"
+    else:
+        listing.last_error = (error or "")[:2000]
+        if not listing.external_id:  # atualização recusada não derruba o anúncio que já existe
+            listing.status = "erro"
+    await audit.record(
+        session,
+        actor="admin",
+        action="amazon_anuncio",
+        entity_type="product",
+        entity_id=d.product.id,
+        decision="enviado" if sent else "recusado",
+        reason=listing.last_error,
+        payload={"variante": d.variant.id, "preco": str(d.price), "tipo": d.product_type},
+    )
+    await session.commit()
+    return listing
+
+
+async def refresh(session: AsyncSession, listing_id: int) -> ChannelListing:
+    """Situação atual do anúncio na Amazon (à venda, em processamento ou com problema)."""
+    listing = await session.get(ChannelListing, listing_id)
+    if listing is None or listing.channel != CHANNEL or not listing.external_id:
+        raise AmazonServiceError("anúncio não existe", status=404)
+    amazon = await client(session)
+    item = await amazon.get_listing(listing.external_id)
+    if item is None:
+        raise AmazonServiceError("a Amazon ainda não mostra este SKU: tente em alguns minutos")
+    summary: dict[str, Any] = next(iter(item.get("summaries") or []), {})
+    errors = [i.message for i in parse_issues(item.get("issues")) if i.severity == "ERROR"]
+    if "BUYABLE" in (summary.get("status") or []):
+        listing.status = "publicado"
+    else:
+        listing.status = "erro" if errors else "processando"
+    listing.last_error = "; ".join(errors)[:2000] or None
+    if summary.get("asin"):
+        listing.permalink = f"{PRODUCT_URL_BR}{summary['asin']}"
+        fee = await _fee(amazon, listing.price, sku=listing.external_id)
+        listing.fee = fee if fee is not None else listing.fee
+    await session.commit()
+    return listing
+
+
+async def candidates(session: AsyncSession) -> list[dict[str, Any]]:
+    """Variantes que podem ser anunciadas: produto ativo e aprovado pelo Guardião."""
+    rows = await session.execute(
+        select(Variant.id, Variant.sku, Variant.size_label, Product.title)
+        .join(Product, Product.id == Variant.product_id)
+        .where(Product.status == "ativo", Product.guardian_status == "aprovado")
+        .order_by(Product.title, Variant.id)
+    )
+    return [
+        {"id": vid, "sku": sku, "label": " · ".join(x for x in (title, size, sku) if x)}
+        for vid, sku, size, title in rows.all()
+    ]

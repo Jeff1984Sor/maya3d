@@ -16,6 +16,7 @@ from print3d_api.routes.admin import (
     access,
     agent,
     ai,
+    amazon,
     content,
     costs,
     fiscal,
@@ -147,6 +148,7 @@ router.include_router(content.router)
 router.include_router(mercadolivre.router)
 router.include_router(shopee.router)
 router.include_router(tiktok.router)
+router.include_router(amazon.router)
 router.include_router(payments.router)
 router.include_router(
     crud_router(

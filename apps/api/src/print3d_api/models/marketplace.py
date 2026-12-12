@@ -43,7 +43,7 @@ class ChannelListing(IdMixin, TimestampMixin, Base):
     category_id: Mapped[str | None] = mapped_column(String(40))
     listing_type: Mapped[str | None] = mapped_column(String(30))
     price: Mapped[Decimal] = mapped_column(Numeric(10, 2))
-    # rascunho | publicado | erro | pausado
+    # rascunho | processando (Amazon) | publicado | erro | pausado
     status: Mapped[str] = mapped_column(String(20), default="rascunho")
     permalink: Mapped[str | None] = mapped_column(Text)
     last_error: Mapped[str | None] = mapped_column(Text)

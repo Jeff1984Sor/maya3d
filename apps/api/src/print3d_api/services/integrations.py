@@ -134,6 +134,45 @@ FIELDS: tuple[Field, ...] = (
     ),
     Field("TIKTOK_APP_SECRET", "tiktok", "App Secret", secret=True),
     Field(
+        "AMAZON_CLIENT_ID",
+        "amazon",
+        "Client ID (LWA)",
+        hint="portal do desenvolvedor da Amazon → seu aplicativo → credenciais LWA",
+    ),
+    Field(
+        "AMAZON_CLIENT_SECRET",
+        "amazon",
+        "Client Secret (LWA)",
+        secret=True,
+        hint="fica ao lado do Client ID; vale 180 dias: a Amazon avisa antes de vencer",
+    ),
+    Field(
+        "AMAZON_REFRESH_TOKEN",
+        "amazon",
+        "Refresh Token",
+        secret=True,
+        hint="no aplicativo: Autorizar aplicativo, com o usuário principal da conta",
+    ),
+    Field(
+        "AMAZON_SELLER_ID",
+        "amazon",
+        "ID do vendedor",
+        hint="Seller Central → Configurações → Informações da conta (Merchant Token)",
+    ),
+    Field(
+        "AMAZON_BRAND",
+        "amazon",
+        "Marca nos anúncios",
+        hint="vazio = sem marca (Genérico), como na isenção de GTIN; só preencha com marca aceita "
+        "pela Amazon",
+    ),
+    Field(
+        "AMAZON_HANDLING_DAYS",
+        "amazon",
+        "Prazo de preparo (dias)",
+        hint="dias entre a venda e o envio, só o número. Sugestão: 4. Obrigatório para anunciar",
+    ),
+    Field(
         "MELHORENVIO_TOKEN",
         "frete",
         "Token do Melhor Envio",

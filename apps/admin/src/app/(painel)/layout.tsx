@@ -33,6 +33,7 @@ const GROUPS: NavGroup[] = [
       { href: "/mercado-livre", label: "Mercado Livre" },
       { href: "/shopee", label: "Shopee" },
       { href: "/tiktok", label: "TikTok Shop" },
+      { href: "/amazon", label: "Amazon" },
       { href: "/mensagens", label: "Caixa de saída (WhatsApp)" },
     ],
   },

@@ -147,7 +147,7 @@ export const RESOURCES: readonly Resource[] = [
       "Comissão e taxa fixa por faixa de preço. Nunca ficam no código: até as integrações com ML/Shopee, cadastre conferindo a tabela oficial de cada canal.",
     titleField: "channel",
     fields: [
-      { name: "channel", label: "Canal", type: "text", required: true, createOnly: true, hint: "ex.: mercadolivre_classico, shopee, site_pix" },
+      { name: "channel", label: "Canal", type: "text", required: true, createOnly: true, hint: "ex.: mercadolivre_classico, shopee, amazon, site_pix" },
       { name: "category", label: "Categoria (vazio = todas)", type: "text" },
       { name: "min_price", label: "Preço a partir de (R$)", type: "money", defaultValue: "0" },
       { name: "max_price", label: "Preço abaixo de (R$, vazio = sem limite)", type: "money" },
