@@ -13,6 +13,7 @@ from print3d_api.models import (
     Printer,
 )
 from print3d_api.routes.admin import (
+    access,
     agent,
     ai,
     content,
@@ -127,6 +128,7 @@ router.include_router(
         tag="admin: guardião e auditoria",
     )
 )
+router.include_router(access.router)
 router.include_router(costs.router)
 router.include_router(pricing.router)
 router.include_router(mesh.router)

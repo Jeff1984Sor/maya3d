@@ -36,3 +36,18 @@ async def require_admin(
             if await robot.is_valid(session, x_robot_token):
                 return
     raise HTTPException(status.HTTP_401_UNAUTHORIZED, "token de admin inválido")
+
+
+async def require_panel(
+    settings: Annotated[Settings, Depends(get_app_settings)],
+    x_admin_token: Annotated[str | None, Header()] = None,
+) -> None:
+    """Só o token do servidor do painel: o token de robô não serve aqui."""
+    expected = settings.admin_api_token
+    if (
+        expected is None
+        or not expected.get_secret_value()
+        or x_admin_token is None
+        or not hmac.compare_digest(x_admin_token.encode(), expected.get_secret_value().encode())
+    ):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "só o painel pode fazer login")

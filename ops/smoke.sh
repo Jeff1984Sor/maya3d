@@ -3,7 +3,7 @@
 # Smoke tests pós-deploy. Modos:
 #   padrão com BASE_DOMAIN vazio: http://PUBLIC_HOST:porta (modo IP, valida firewall/portas)
 #   padrão com BASE_DOMAIN: HTTPS pelos subdomínios (valida Nginx + certificado)
-#   --local: localhost (ignora firewall)
+#   --local, ou portas presas em 127.0.0.1 (BIND_ADDR): localhost
 set -euo pipefail
 export SCRIPT_NAME=smoke
 # shellcheck source=lib/common.sh
@@ -12,7 +12,7 @@ source "$(dirname "$0")/lib/common.sh"
 require_stack "${1:-}"
 load_stack_env
 
-if [[ "${2:-}" == "--local" ]]; then
+if [[ "${2:-}" == "--local" || ( -z "${BASE_DOMAIN:-}" && "${BIND_ADDR:-127.0.0.1}" == "127.0.0.1" ) ]]; then
   API="http://127.0.0.1:${API_PORT}"; STORE="http://127.0.0.1:${STOREFRONT_PORT}"; ADMIN="http://127.0.0.1:${ADMIN_PORT}"
 elif [[ -z "${BASE_DOMAIN:-}" ]]; then
   : "${PUBLIC_HOST:?PUBLIC_HOST não definido no .env}"

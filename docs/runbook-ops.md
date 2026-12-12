@@ -54,3 +54,8 @@ Se alguma porta estiver ocupada, troque em `infra/compose/env/<stack>.env` e com
 
 ## Se o deploy falhar
 `deploy.sh` volta sozinho para a tag anterior e imprime `compose ps` + logs. Depois: `diagnose.sh`. Migrações já aplicadas ficam — por isso devem ser *expand/contract* (ADR 0005).
+
+## Acesso ao painel
+- Login: senha (12+ caracteres, maiúscula, minúscula, número e símbolo; vence em 365 dias) + código do aplicativo autenticador.
+- Esqueceu a senha: `bash ops/admin-password.sh prod`. Perdeu o celular: `bash ops/admin-password.sh prod --mfa`.
+- As portas 3800x/3900x só atendem em 127.0.0.1. Para abrir o staging: `ssh -L 38002:127.0.0.1:38002 <servidor>` e `http://localhost:38002`.

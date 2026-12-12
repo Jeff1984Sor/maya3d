@@ -23,6 +23,7 @@ dependencies = [
     "arq>=0.26",
     "httpx>=0.28",  # consulta de CEP
     "email-validator>=2.2",
+    "segno>=1.6",
 ]
 
 [tool.uv.sources]
