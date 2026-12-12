@@ -23,7 +23,9 @@ for ext in vector pg_trgm unaccent; do
 done
 
 log "restaurando ${LATEST}"
-sudo -u postgres pg_restore --no-owner --dbname="$TMP_DB" "$LATEST"
+# pela entrada padrão: a pasta de backups é 700 e o usuário postgres não a lê
+# shellcheck disable=SC2024
+sudo -u postgres pg_restore --no-owner --dbname="$TMP_DB" <"$LATEST"
 
 BRANDS="$(sudo -u postgres psql -d "$TMP_DB" -Atc 'select count(*) from brand_settings')"
 [[ "$BRANDS" == "1" ]] || die "validação falhou: brand_settings tem ${BRANDS} linhas (esperado 1)"
