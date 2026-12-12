@@ -38,6 +38,8 @@ function PreviewResult({ p }: { p: AmazonPreview }) {
       <p>
         Preço {formatMoney(p.price)}
         {p.fee && ` · tarifa ${formatMoney(p.fee)} (${p.fee_source === "amazon" ? "estimada pela Amazon" : "tabela de Tarifas"})`}
+        {p.shipping && ` · frete ${formatMoney(p.shipping)}`}
+        {p.profit && ` · lucro ${formatMoney(p.profit)}`}
         {` · tipo ${p.product_type}`}
         {p.asin && ` · ASIN ${p.asin}`}
       </p>
@@ -130,13 +132,16 @@ export default async function AmazonPage({ searchParams }: { searchParams: Promi
           <Step ok={status.handling_days !== null}>
             Prazo de preparo em Integrações {status.handling_days !== null && <b>({status.handling_days} dias)</b>}
           </Step>
+          <Step ok={status.shipping_cost !== null}>
+            Frete da Amazon por venda em Integrações {status.shipping_cost !== null && <b>({formatMoney(status.shipping_cost)})</b>}
+          </Step>
           <Step ok={status.pictures_ready}>Endereço público da loja com HTTPS (fotos dos anúncios)</Step>
         </ol>
         <form action={testAmazon}>
           <Button disabled={!status.configured}>Testar conexão</Button>
         </form>
         <p className="mt-3 text-xs text-muted">
-          A comissão usada no preço vem da tabela de Tarifas, canal <code>amazon</code>. Marca nos anúncios: <b>{status.brand}</b>. Sem
+          O preço já inclui o frete e a comissão da tabela de Tarifas, canal <code>amazon</code>. Marca nos anúncios: <b>{status.brand}</b>. Sem
           código de barras, o anúncio só é aceito com a isenção de GTIN valendo para essa marca e categoria.
         </p>
       </Card>
@@ -187,10 +192,10 @@ export default async function AmazonPage({ searchParams }: { searchParams: Promi
             {failure && <Alert tone="error">{failure}</Alert>}
             {preview && <PreviewResult p={preview} />}
             <div className="flex flex-wrap gap-2">
-              <Button type="submit" variant={preview?.valid ? "secondary" : "primary"}>
+              <Button type="submit" variant={preview?.publishable ? "secondary" : "primary"}>
                 Ver prévia
               </Button>
-              {preview?.valid && <Button formAction={publishAmazon}>Publicar na Amazon</Button>}
+              {preview?.publishable && <Button formAction={publishAmazon}>Publicar na Amazon</Button>}
             </div>
             <p className="text-xs text-muted">A prévia não publica nada. Ao publicar, o anúncio é conferido de novo antes do envio.</p>
           </form>

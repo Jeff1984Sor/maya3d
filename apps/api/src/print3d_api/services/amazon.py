@@ -7,15 +7,30 @@ tabela de tarifas, pelo motor de preço. Nenhum dado pessoal de comprador passa 
 
 import logging
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from print3d_api.models import ChannelCopy, ChannelListing, Design, Product, Variant
-from print3d_api.services import audit, catalog, content, integrations, media, mercadolivre
+from print3d_api.models import (
+    ChannelCopy,
+    ChannelFeeBand,
+    ChannelListing,
+    Design,
+    Product,
+    Variant,
+)
+from print3d_api.services import (
+    audit,
+    catalog,
+    content,
+    integrations,
+    media,
+    mercadolivre,
+    pricing,
+)
 from print3d_channels.amazon import (
     GENERIC_BRAND_BR,
     MARKETPLACE_BR,
@@ -33,6 +48,7 @@ from print3d_channels.amazon import (
     missing_attributes,
     parse_issues,
 )
+from print3d_core.pricing import money
 
 log = logging.getLogger("print3d.amazon")
 CHANNEL = "amazon"
@@ -76,13 +92,20 @@ def _handling_days(s: dict[str, str]) -> int | None:
     return (int(raw) or None) if raw.isdecimal() else None
 
 
+async def shipping_cost(session: AsyncSession) -> Decimal | None:
+    """Frete por venda (Delivery by Amazon), sempre embutido no preço; None = não cadastrado."""
+    return (await pricing.embedded_shipping(session))[CHANNEL]
+
+
 # --- Conexão ---------------------------------------------------------------------------------
 async def status(session: AsyncSession) -> dict[str, Any]:
     s = await _settings(session)
+    shipping = await shipping_cost(session)
     return {
         "configured": all(s[k] for k in CREDENTIALS),
         "brand": s["AMAZON_BRAND"] or GENERIC_BRAND_BR,
         "handling_days": _handling_days(s),
+        "shipping_cost": str(shipping) if shipping is not None else None,
         "pictures_ready": s["PUBLIC_STORE_URL"].startswith("https://"),
     }
 
@@ -168,7 +191,66 @@ async def channel_quote(session: AsyncSession, variant: Variant) -> dict[str, An
             'sem preço para a Amazon: cadastre a comissão do canal "amazon" em Tarifas '
             f"({(quote or {}).get('error') or 'tarifa ausente'})"
         )
-    return dict(quote)
+    return {**quote, "cost_total": result.cost_total}
+
+
+@dataclass(frozen=True)
+class Money:
+    """Conta do preço: preço - tarifa - frete - custo = lucro."""
+
+    price: Decimal
+    fee: Decimal | None = None
+    shipping: Decimal | None = None
+    profit: Decimal | None = None
+    blockers: tuple[str, ...] = ()  # motivos que impedem publicar (a prévia só avisa)
+
+    def with_fee(self, fee: Decimal) -> "Money":
+        """Refaz a conta com a tarifa estimada pela Amazon, que vale mais que a da tabela."""
+        if self.fee is None or self.profit is None:
+            return replace(self, fee=fee)
+        profit = self.profit + self.fee - fee
+        blockers = tuple(b for b in self.blockers if b != _loss(self.profit))
+        if profit < 0:
+            blockers += (_loss(profit),)
+        return replace(self, fee=fee, profit=profit, blockers=blockers)
+
+
+def _loss(profit: Decimal) -> str:
+    return f"este preço dá prejuízo de R$ {-profit} por venda"
+
+
+async def _money(
+    session: AsyncSession, variant: Variant, product: Product, price: Decimal | None
+) -> Money:
+    """Preço do motor (custo + margem + tarifa + frete) ou o informado, sem prejuízo."""
+    shipping = await shipping_cost(session)
+    blockers = [] if shipping is not None else ["frete da Amazon não cadastrado (Integrações)"]
+    try:
+        quote = await channel_quote(session, variant)
+    except AmazonServiceError as exc:
+        if price is None:
+            raise
+        # sem custo ou tarifa não dá para garantir que o preço informado cobre a venda
+        return Money(price, shipping=shipping, blockers=(*blockers, str(exc)))
+    if price is None:
+        price = Decimal(str(quote["price"]))
+        fee = Decimal(str(quote["commission"])) + Decimal(str(quote["fixed_fee"]))
+    else:
+        rows = await session.scalars(
+            select(ChannelFeeBand).where(ChannelFeeBand.channel == CHANNEL)
+        )
+        bands = pricing.select_bands(rows.all(), product.category).get(CHANNEL, [])
+        band = next((b for b in bands if b.contains(price)), None)
+        if band is None:
+            blockers.append("nenhuma faixa da tabela de Tarifas cobre este preço")
+            return Money(price, shipping=shipping, blockers=tuple(blockers))
+        fee = money(price * band.commission_rate) + band.fixed_fee
+    if shipping is None:
+        return Money(price, fee, blockers=tuple(blockers))
+    profit = money(price - fee - shipping - Decimal(str(quote["cost_total"])))
+    if profit < 0:
+        blockers.append(_loss(profit))
+    return Money(price, fee, shipping, profit, tuple(blockers))
 
 
 @dataclass(frozen=True)
@@ -176,8 +258,7 @@ class Draft:
     variant: Variant
     product: Product
     title: str
-    price: Decimal
-    quote: dict[str, Any] | None  # None quando o preço foi informado à mão
+    money: Money
     product_type: str
     options: list[ProductType]
     attributes: Attributes
@@ -197,10 +278,7 @@ async def _draft(
     handling = _handling_days(s)
     if handling is None:  # sem isto a Amazon prometeria ao cliente o prazo padrão dela
         raise AmazonServiceError("preencha o prazo de preparo da Amazon (dias) em Integrações")
-    quote = None
-    if price is None:
-        quote = await channel_quote(session, variant)
-        price = Decimal(str(quote["price"]))
+    values = await _money(session, variant, product, price)
     title, description, bullets = await _texts(session, product, design, variant)
     pictures = await _pictures(session, s["PUBLIC_STORE_URL"], product.id)
     options: list[ProductType] = []
@@ -218,7 +296,7 @@ async def _draft(
         bullets=bullets,
         brand=s["AMAZON_BRAND"] or GENERIC_BRAND_BR,
         sku=variant.sku,
-        price=price,
+        price=values.price,
         quantity=DEFAULT_STOCK,
         pictures=pictures,
         lead_time_days=handling,
@@ -231,8 +309,7 @@ async def _draft(
         variant=variant,
         product=product,
         title=title,
-        price=price,
-        quote=quote,
+        money=values,
         product_type=product_type,
         options=options,
         attributes=attributes,
@@ -267,31 +344,33 @@ async def preview(
     check = await amazon.put_listing(
         d.variant.sku, d.product_type, d.attributes, validate_only=True
     )
+    values = d.money
     warnings: list[str] = []
     if GTIN_EXEMPTION not in d.attributes:
         warnings.append("este tipo de produto não tem o campo de isenção de GTIN")
-    fee: Decimal | None = None
-    source = "amazon"
+    source = "tabela"
     if check.asin:
         warnings += [f"venda restrita: {r}" for r in await amazon.restrictions(check.asin)]
-        fee = await _fee(amazon, d.price, asin=check.asin)
-    if fee is None and d.quote:
-        fee = Decimal(str(d.quote["commission"])) + Decimal(str(d.quote["fixed_fee"]))
-        source = "tabela"
+        estimate = await _fee(amazon, values.price, asin=check.asin)
+        if estimate is not None:
+            values, source = values.with_fee(estimate), "amazon"
     return {
         "variant_id": d.variant.id,
         "sku": d.variant.sku,
         "title": d.title,
-        "price": str(d.price),
-        "fee": str(fee) if fee is not None else None,
-        "fee_source": source if fee is not None else None,
+        "price": str(values.price),
+        "shipping": str(values.shipping) if values.shipping is not None else None,
+        "profit": str(values.profit) if values.profit is not None else None,
+        "fee": str(values.fee) if values.fee is not None else None,
+        "fee_source": source if values.fee is not None else None,
         "product_type": d.product_type,
         "product_type_options": [asdict(o) for o in d.options],
         "valid": check.ok,
+        "publishable": check.ok and not values.blockers,
         "asin": check.asin,
         "issues": [asdict(i) for i in check.issues],
         "missing": d.missing,
-        "warnings": warnings,
+        "warnings": [*values.blockers, *warnings],
         "payload": {
             "productType": d.product_type,
             "requirements": "LISTING",
@@ -309,7 +388,14 @@ async def preview_batch(session: AsyncSession, items: list[dict[str, Any]]) -> l
         try:
             out.append({**await preview(session, **item, amazon=amazon), "error": None})
         except (AmazonServiceError, AmazonError) as exc:
-            out.append({"variant_id": item["variant_id"], "valid": False, "error": str(exc)})
+            out.append(
+                {
+                    "variant_id": item["variant_id"],
+                    "valid": False,
+                    "publishable": False,
+                    "error": str(exc),
+                }
+            )
     return out
 
 
@@ -322,6 +408,10 @@ async def _submit(amazon: AmazonProvider, d: Draft) -> tuple[Submission | None, 
         )
         if sub.ok and sub.asin and (blocked := await amazon.restrictions(sub.asin)):
             return None, "venda restrita pela Amazon: " + "; ".join(blocked)
+        if sub.ok and sub.asin:
+            fee = await _fee(amazon, d.money.price, asin=sub.asin)
+            if fee is not None and (loss := d.money.with_fee(fee).blockers):
+                return None, "; ".join(loss)
         if sub.ok:
             sub = await amazon.put_listing(
                 d.variant.sku, d.product_type, d.attributes, validate_only=False
@@ -344,6 +434,8 @@ async def publish(
     """Valida e envia UM anúncio. O SKU é a chave: enviar de novo atualiza, nunca duplica."""
     amazon = await client(session)
     d = await _draft(session, amazon, variant_id, price, product_type, attributes or {})
+    if d.money.blockers:  # nunca vender no prejuízo
+        raise AmazonServiceError("; ".join(d.money.blockers))
     listing = await session.scalar(
         select(ChannelListing).where(
             ChannelListing.channel == CHANNEL, ChannelListing.variant_id == d.variant.id
@@ -354,7 +446,7 @@ async def publish(
             product_id=d.product.id,
             variant_id=d.variant.id,
             channel=CHANNEL,
-            price=d.price,
+            price=d.money.price,
             status="rascunho",
         )
         session.add(listing)
@@ -362,7 +454,7 @@ async def publish(
     if sent:
         listing.external_id = d.variant.sku
         listing.category_id = d.product_type[:40]
-        listing.price = d.price
+        listing.price = d.money.price
         # aceito não é publicado: a Amazon processa e a situação vem em refresh()
         listing.status = "processando"
         listing.last_error = None
@@ -380,7 +472,7 @@ async def publish(
         entity_id=d.product.id,
         decision="enviado" if sent else "recusado",
         reason=listing.last_error,
-        payload={"variante": d.variant.id, "preco": str(d.price), "tipo": d.product_type},
+        payload={"variante": d.variant.id, "preco": str(d.money.price), "tipo": d.product_type},
     )
     await session.commit()
     return listing

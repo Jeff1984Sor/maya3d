@@ -173,6 +173,13 @@ FIELDS: tuple[Field, ...] = (
         hint="dias entre a venda e o envio, só o número. Sugestão: 4. Obrigatório para anunciar",
     ),
     Field(
+        "AMAZON_SHIPPING_COST",
+        "amazon",
+        "Frete por venda (R$)",
+        hint="quanto o Delivery by Amazon cobra de você por envio; entra no preço. Na dúvida, use "
+        "o valor da peça mais cara de enviar. Obrigatório para anunciar",
+    ),
+    Field(
         "MELHORENVIO_TOKEN",
         "frete",
         "Token do Melhor Envio",

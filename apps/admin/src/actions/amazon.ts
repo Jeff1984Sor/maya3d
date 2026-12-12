@@ -7,18 +7,21 @@ import { AdminApiError, api } from "@/lib/admin-api";
 import { toDraft } from "@/lib/amazon";
 import { requireSession } from "@/lib/auth";
 
-export type AmazonStatus = { configured: boolean; brand: string; handling_days: number | null; pictures_ready: boolean };
+export type AmazonStatus = { configured: boolean; brand: string; handling_days: number | null; shipping_cost: string | null; pictures_ready: boolean };
 export type AmazonCandidate = { id: number; sku: string; label: string };
 export type AmazonPreview = {
   variant_id: number;
   sku: string;
   title: string;
   price: string;
+  shipping: string | null;
+  profit: string | null;
   fee: string | null;
   fee_source: "amazon" | "tabela" | null;
   product_type: string;
   product_type_options: { name: string; display_name: string }[];
   valid: boolean;
+  publishable: boolean;
   asin: string | null;
   issues: { code: string; message: string; severity: string; attributes: string[] }[];
   missing: { name: string; title: string; type: string | null; options: { value: string; label: string }[] }[];

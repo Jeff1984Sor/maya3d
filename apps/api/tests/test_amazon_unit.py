@@ -7,9 +7,9 @@ from typing import Any
 
 import pytest
 
-from print3d_api.models import ChannelListing, Design, Product, Variant
+from print3d_api.models import ChannelFeeBand, ChannelListing, Design, Product, Variant
 from print3d_api.services import amazon as az
-from print3d_api.services import audit, catalog, content, integrations
+from print3d_api.services import audit, catalog, content, integrations, pricing
 from print3d_channels.amazon import (
     MARKETPLACE_BR,
     AmazonError,
@@ -26,6 +26,7 @@ SETTINGS = {
     "AMAZON_SELLER_ID": "SELLER",
     "AMAZON_BRAND": "",
     "AMAZON_HANDLING_DAYS": "4",
+    "AMAZON_SHIPPING_COST": "19,90",
     "PUBLIC_STORE_URL": "https://loja.test",
 }
 NAMES = (
@@ -49,6 +50,7 @@ class FakeAmazon:
         self.check = VALID
         self.item: dict[str, Any] | None = None
         self.blocked: list[str] = []
+        self.fee: Decimal | None = None
         self.accounts = [Participation(MARKETPLACE_BR, "Loja", True, False)]
 
     async def participations(self) -> list[Participation]:
@@ -73,7 +75,9 @@ class FakeAmazon:
         return self.item
 
     async def fee_estimate(self, price: Decimal, **_: Any) -> Decimal:
-        raise AmazonError("sem estimativa")
+        if self.fee is None:
+            raise AmazonError("sem estimativa")
+        return self.fee
 
 
 class FakeSession:
@@ -105,6 +109,17 @@ class FakeSession:
     async def scalar(self, stmt: Any) -> Any:
         return self.listing if "FROM channel_listings" in str(stmt) else None
 
+    async def scalars(self, _stmt: Any) -> Any:
+        band = ChannelFeeBand(
+            channel="amazon",
+            category=None,
+            min_price=Decimal(0),
+            max_price=None,
+            commission_rate=Decimal("0.15"),
+            fixed_fee=Decimal(0),
+        )
+        return SimpleNamespace(all=lambda: [band])
+
     def add(self, row: Any) -> None:
         self.listing = row
 
@@ -121,7 +136,7 @@ def db(monkeypatch: pytest.MonkeyPatch) -> FakeSession:
 
     async def quote(_s: Any, _p: int, _v: int, channels: list[str]) -> Any:
         row = {"channel": channels[0], "price": "59.90", "commission": "8.99", "fixed_fee": "0"}
-        return SimpleNamespace(ready=True, quotes=[row])
+        return SimpleNamespace(ready=True, quotes=[row], cost_total=Decimal("20"))
 
     async def nothing(*_: Any, **__: Any) -> None: ...
 
@@ -153,6 +168,8 @@ def test_previa_usa_preco_do_canal_e_nao_publica(db: Any, amazon: FakeAmazon) ->
     assert db.listing is None
     assert out["price"] == "59.90"
     assert (out["fee"], out["fee_source"]) == ("8.99", "tabela")
+    assert (out["shipping"], out["profit"]) == ("19.90", "11.01")
+    assert out["publishable"] is True
     attrs = out["payload"]["attributes"]
     assert attrs["brand"][0]["value"] == "Genérico"  # marca vazia = sem marca
     assert attrs["fulfillment_availability"][0]["lead_time_to_ship_max_days"] == 4
@@ -173,6 +190,55 @@ def test_marca_preenchida_e_prazo_obrigatorio(
     with pytest.raises(az.AmazonServiceError, match="prazo de preparo"):
         run(az.publish(db, 3))
     assert amazon.calls == [True]
+
+
+def test_frete_nao_cadastrado_avisa_na_previa_e_recusa_publicar(
+    db: Any, amazon: FakeAmazon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(SETTINGS, "AMAZON_SHIPPING_COST", "")
+    monkeypatch.delenv("AMAZON_SHIPPING_COST", raising=False)
+    out = run(az.preview(db, 3))
+    assert "frete da Amazon não cadastrado" in out["warnings"][0]
+    assert (out["valid"], out["publishable"], out["profit"]) == (True, False, None)
+    for price in (None, Decimal("500")):
+        with pytest.raises(az.AmazonServiceError, match="frete da Amazon não cadastrado"):
+            run(az.publish(db, 3, price=price))
+    assert amazon.calls == [True]
+    assert db.listing is None
+
+
+def test_preco_informado_com_prejuizo_e_recusado(db: Any, amazon: FakeAmazon) -> None:
+    # 45 - 6,75 (tarifa) - 19,90 (frete) - 20 (custo) = -1,65
+    assert run(az.preview(db, 3, price=Decimal("45")))["profit"] == "-1.65"
+    with pytest.raises(az.AmazonServiceError, match=r"prejuízo de R\$ 1\.65"):
+        run(az.publish(db, 3, price=Decimal("45")))
+    assert amazon.calls == [True]
+
+
+def test_tarifa_real_maior_que_a_tabela_tambem_impede_prejuizo(db: Any, amazon: FakeAmazon) -> None:
+    amazon.check, amazon.fee = Submission("VALID", (), "B0X"), Decimal("25.00")
+    out = run(az.preview(db, 3))  # 59,90 - 25 - 19,90 - 20 = -5
+    assert (out["fee"], out["fee_source"], out["profit"]) == ("25.00", "amazon", "-5.00")
+    assert out["publishable"] is False
+    assert "prejuízo de R$ 5.00" in run(az.publish(db, 3)).last_error
+    assert amazon.calls == [True, True]
+
+
+@pytest.mark.parametrize(
+    ("raw", "value"),
+    [
+        ("19,90", "19.90"),
+        ("R$ 1.019,90", "1019.90"),
+        ("19.9", "19.90"),
+        ("0", "0.00"),
+        ("", None),
+        ("-5", None),
+        ("abc", None),
+        ("NaN", None),
+    ],
+)
+def test_valor_do_frete_digitado(raw: str, value: str | None) -> None:
+    assert pricing.parse_money(raw) == (Decimal(value) if value else None)
 
 
 def test_previa_em_lote_segue_apesar_de_erro(

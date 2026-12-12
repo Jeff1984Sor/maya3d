@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +18,7 @@ from print3d_api.schemas.pricing import (
     QuoteRequest,
     QuoteResponse,
 )
+from print3d_api.services import integrations
 from print3d_core import (
     CostInputs,
     FeeBand,
@@ -28,6 +29,9 @@ from print3d_core import (
 )
 from print3d_core.materials import convert_grams, density_for
 from print3d_core.pricing import money
+
+# Canais em que o frete vai sempre embutido no preço → campo de Integrações com o valor
+EMBEDDED_SHIPPING = {"amazon": "AMAZON_SHIPPING_COST"}
 
 
 class QuoteInputError(Exception):
@@ -53,6 +57,27 @@ def select_bands(bands: Iterable[ChannelFeeBand], category: str | None) -> dict[
             for b in sorted(chosen, key=lambda b: b.min_price)
         ]
     return selected
+
+
+def parse_money(raw: str | None) -> Decimal | None:
+    """ "12,90" ou "12.90" → Decimal; vazio, negativo ou inválido = não cadastrado."""
+    text = (raw or "").strip().removeprefix("R$").strip()
+    if "," in text:
+        text = text.replace(".", "").replace(",", ".")
+    try:
+        value = Decimal(text)
+    except InvalidOperation:
+        return None
+    return money(value) if value.is_finite() and value >= 0 else None
+
+
+async def embedded_shipping(session: AsyncSession) -> dict[str, Decimal | None]:
+    """Frete cadastrado por canal; None = não cadastrado (o preço calculado ficaria errado)."""
+    values = await integrations.load(session)
+    return {
+        channel: parse_money(values.get(key) or integrations.env_value(key))
+        for channel, key in EMBEDDED_SHIPPING.items()
+    }
 
 
 def margin_for(config: CostConfig, category: str | None) -> Decimal:
@@ -115,8 +140,13 @@ async def quote(session: AsyncSession, req: QuoteRequest) -> QuoteResponse:
     bands = select_bands((await session.scalars(stmt)).all(), req.category)
 
     quotes: list[ChannelQuoteOut] = []
+    warnings = _warnings(printer, materials)
+    embedded = await embedded_shipping(session)
     for channel in req.channels or sorted(bands):
-        shipping = req.shipping_by_channel.get(channel, Decimal(0))
+        registered = embedded.get(channel, Decimal(0))
+        if registered is None and channel not in req.shipping_by_channel:
+            warnings.append(f"canal {channel}: frete não cadastrado em Integrações; preço sem ele")
+        shipping = req.shipping_by_channel.get(channel, registered or Decimal(0))
         try:
             q = quote_channel(channel, cost.total, bands.get(channel, []), rule, shipping=shipping)
         except PricingError as exc:
@@ -138,7 +168,7 @@ async def quote(session: AsyncSession, req: QuoteRequest) -> QuoteResponse:
         cost=CostOut(**cost.__dict__),
         target_profit=money(rule.target(cost.total)),
         quotes=quotes,
-        warnings=_warnings(printer, materials),
+        warnings=warnings,
     )
 
 
