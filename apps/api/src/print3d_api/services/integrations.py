@@ -176,8 +176,8 @@ FIELDS: tuple[Field, ...] = (
         "AMAZON_SHIPPING_COST",
         "amazon",
         "Frete por venda (R$)",
-        hint="quanto o Delivery by Amazon cobra de você por envio; entra no preço. Na dúvida, use "
-        "o valor da peça mais cara de enviar. Obrigatório para anunciar",
+        hint="entra no preço de toda peça, além das Tarifas. Use 0 se a entrega (Delivery by "
+        "Amazon) já está na taxa fixa por faixa de preço em Tarifas. Obrigatório para anunciar",
     ),
     Field(
         "MELHORENVIO_TOKEN",

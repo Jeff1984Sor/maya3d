@@ -227,9 +227,12 @@ class Money:
     blockers: tuple[str, ...] = ()  # motivos que impedem publicar (a prévia só avisa)
 
     def with_fee(self, fee: Decimal) -> "Money":
-        """Refaz a conta com a tarifa estimada pela Amazon, que vale mais que a da tabela."""
+        """Refaz a conta quando a Amazon estima tarifa maior que a da tabela. Menor não muda nada:
+        a estimativa dela não traz a entrega, que a tabela pode embutir por faixa de preço."""
         if self.fee is None or self.profit is None:
             return replace(self, fee=fee)
+        if fee <= self.fee:
+            return self
         profit = self.profit + self.fee - fee
         blockers = tuple(b for b in self.blockers if b != _loss(self.profit))
         if profit < 0:
@@ -376,7 +379,8 @@ async def preview(
         warnings += [f"venda restrita: {r}" for r in await amazon.restrictions(check.asin)]
         estimate = await _fee(amazon, values.price, asin=check.asin)
         if estimate is not None:
-            values, source = values.with_fee(estimate), "amazon"
+            updated = values.with_fee(estimate)
+            values, source = updated, "tabela" if updated is values else "amazon"
     return {
         "variant_id": d.variant.id,
         "sku": d.variant.sku,
