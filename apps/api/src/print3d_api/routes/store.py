@@ -44,6 +44,7 @@ from print3d_api.services import (
     media,
     search,
     store,
+    white_photo,
 )
 from print3d_api.services.cep import CepError, CepProvider, ViaCepProvider
 from print3d_channels.shipping import ShippingQuoter
@@ -404,9 +405,11 @@ async def page(slug: str, session: Session) -> PageOut:
 @router.get("/media/{key:path}")
 async def media_file(key: str, storage: Annotated[LocalStorage, Depends(get_storage)]) -> Response:
     """Imagens públicas da loja. Só o prefixo media/ (fotos, logo, destaque); WebP, ou a
-    mesma foto em .jpg (convertida na hora) para marketplaces que não aceitam WebP."""
+    mesma foto em .jpg (convertida na hora) para marketplaces que não aceitam WebP;
+    X-branco.jpg é a foto X em fundo branco puro, quando o fundo dela é liso."""
     as_jpeg = key.endswith(".jpg")
-    source = key[: -len(".jpg")] + ".webp" if as_jpeg else key
+    suffix = white_photo.SUFFIX if key.endswith(white_photo.SUFFIX) else ".jpg"
+    source = key[: -len(suffix)] + ".webp" if as_jpeg else key
     if not source.startswith(f"{media.PREFIX}/") or not source.endswith(".webp"):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "não encontrado")
     try:
@@ -416,9 +419,13 @@ async def media_file(key: str, storage: Annotated[LocalStorage, Depends(get_stor
     if not path.is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "não encontrado")
     if as_jpeg:
-        cached = path.with_suffix(".jpg")  # converte uma vez só; marketplaces pedem em rajada
+        # converte uma vez só; marketplaces pedem em rajada
+        cached = path.with_name(path.stem + suffix)
         if not cached.is_file():
-            jpeg = await asyncio.to_thread(media.webp_to_jpeg, path.read_bytes())
+            convert = white_photo.white_jpeg if suffix != ".jpg" else media.webp_to_jpeg
+            jpeg = await asyncio.to_thread(convert, path.read_bytes())
+            if jpeg is None:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "não encontrado")
             tmp = cached.with_suffix(".jpg.tmp")
             tmp.write_bytes(jpeg)
             tmp.replace(cached)

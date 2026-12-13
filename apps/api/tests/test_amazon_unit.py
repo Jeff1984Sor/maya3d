@@ -144,6 +144,7 @@ def db(monkeypatch: pytest.MonkeyPatch) -> FakeSession:
     monkeypatch.setattr(content, "images_of", images)
     monkeypatch.setattr(catalog, "quote_variant", quote)
     monkeypatch.setattr(audit, "record", nothing)
+    monkeypatch.setattr(az, "_main_photo", lambda _key: (True, "Azul"))
     return FakeSession()
 
 
@@ -175,8 +176,27 @@ def test_previa_usa_preco_do_canal_e_nao_publica(db: Any, amazon: FakeAmazon) ->
     assert attrs["fulfillment_availability"][0]["lead_time_to_ship_max_days"] == 4
     assert attrs[az.GTIN_EXEMPTION][0]["value"] is True
     photo = attrs["main_product_image_locator"][0]["media_location"]
-    assert photo == "https://loja.test/m/media/produtos/2/a.jpg"
+    assert photo == "https://loja.test/m/media/produtos/2/a-branco.jpg"
     assert "PRAZO" not in attrs["product_description"][0]["value"]
+
+
+def test_foto_sem_fundo_liso_impede_publicar(
+    db: Any, amazon: FakeAmazon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(az, "_main_photo", lambda _key: (False, None))
+    out = run(az.preview(db, 3))
+    assert out["publishable"] is False
+    assert any("fundo branco" in w for w in out["warnings"])
+    with pytest.raises(az.AmazonServiceError, match="fundo branco"):
+        run(az.publish(db, 3))
+    assert amazon.calls == [True]  # só a prévia
+
+
+def test_titulo_nao_repete_o_tamanho(db: Any, amazon: FakeAmazon) -> None:
+    db.variant.size_label = "13 cm"
+    assert run(az.preview(db, 3))["title"] == "Enfeite de mesa 13 cm"
+    db.product.title = "Gato 12,5cm"
+    assert run(az.preview(db, 3))["title"] == "Gato 12,5cm"
 
 
 def test_respostas_automaticas_da_peca(db: Any) -> None:
@@ -190,6 +210,7 @@ def test_respostas_automaticas_da_peca(db: Any) -> None:
     db.scalars = scalars
     facts = run(az._facts(db, db.variant, "Enfeite"))
     assert facts["color"] == "Branco e Preto"
+    assert run(az._facts(db, db.variant, "Enfeite", "Azul"))["color"] == "Azul"
     assert facts["number_of_items"] == "3"
     db.variant.size_label = "P · 10 cm"
     assert run(az._facts(db, db.variant, "Enfeite"))["number_of_items"] == "1"

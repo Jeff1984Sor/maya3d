@@ -38,9 +38,12 @@ def pick(
     sent: set[int],
     since: int,
     pattern: str,
+    without: str = "",
+    skip_products: tuple[int, ...] = (),
 ) -> list[int]:
     """Variantes publicadas no ML, aprovadas, ainda fora da Amazon e que batem com a busca."""
     rx = re.compile(pattern, re.IGNORECASE)
+    no = re.compile(without, re.IGNORECASE) if without else None
     out = [
         x["variant_id"]
         for x in ml
@@ -49,6 +52,8 @@ def pick(
         and x["variant_id"] in labels
         and x["variant_id"] not in sent
         and rx.search(labels[x["variant_id"]])
+        and not (no and no.search(labels[x["variant_id"]]))
+        and x.get("product_id") not in skip_products
     ]
     return list(dict.fromkeys(out))
 
@@ -57,6 +62,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--api", required=True)
     ap.add_argument("--busca", default="", help="expressão procurada no nome do produto ou SKU")
+    ap.add_argument("--sem", default=r"\bkit\b", help="pula estes (kit: a capa tem texto)")
+    ap.add_argument("--pular", default="", help="ids de produto a pular: 58-107,213")
     ap.add_argument("--limite", type=int, default=10)
     ap.add_argument("--piso", type=Decimal, default=Decimal("19.90"))
     ap.add_argument("--conta-nova-desde", type=int, default=157)
@@ -78,7 +85,21 @@ def main() -> int:
 
     labels = {x["id"]: x["label"] for x in get("/amazon/candidates")}
     sent = {x["variant_id"] for x in get("/amazon/listings") if x["status"] in SENT}
-    todo = pick(get("/mercadolivre/listings"), labels, sent, args.conta_nova_desde, args.busca)
+    skip = tuple(
+        n
+        for part in args.pular.split(",")
+        if part
+        for n in range(int(part.split("-")[0]), int(part.split("-")[-1]) + 1)
+    )
+    todo = pick(
+        get("/mercadolivre/listings"),
+        labels,
+        sent,
+        args.conta_nova_desde,
+        args.busca,
+        args.sem,
+        skip,
+    )
     print(f"{len(todo)} para levar; {len(sent)} já na Amazon; agora: {min(len(todo), args.limite)}")
 
     ok = 0
@@ -93,7 +114,8 @@ def main() -> int:
             reasons.update(bad)
             print(f"NÃO  {labels[vid]}\n     {result.get('product_type', '')} {'; '.join(bad)}")
             continue
-        line = f"R$ {result['price']} (lucro {result['profit']}) {result['product_type']}"
+        color = (result["payload"]["attributes"].get("color") or [{}])[0].get("value", "-")
+        line = f"R$ {result['price']} (lucro {result['profit']}) {result['product_type']} {color}"
         if args.publicar:
             body["product_type"] = result["product_type"]
             res = c.post("/amazon/listings", json=body)

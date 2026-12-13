@@ -5,15 +5,18 @@ são as do catálogo: produto ativo, Guardião e licença aprovados. O preço é
 tabela de tarifas, pelo motor de preço. Nenhum dado pessoal de comprador passa por aqui.
 """
 
+import asyncio
 import logging
 import re
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from print3d_api.config import get_settings
 from print3d_api.models import (
     ChannelCopy,
     ChannelFeeBand,
@@ -31,6 +34,7 @@ from print3d_api.services import (
     media,
     mercadolivre,
     pricing,
+    white_photo,
 )
 from print3d_channels.amazon import (
     GENERIC_BRAND_BR,
@@ -50,12 +54,14 @@ from print3d_channels.amazon import (
     parse_issues,
 )
 from print3d_core.pricing import money
+from print3d_core.storage import LocalStorage, StorageError
 
 log = logging.getLogger("print3d.amazon")
 CHANNEL = "amazon"
 DEFAULT_STOCK = 50  # sob encomenda: estoque "virtual" do anúncio
 MATERIAL = "Plástico"
 TITLE_MAX = 200
+SIZE_IN_TITLE = re.compile(r"\d\s*cm\b", re.IGNORECASE)
 UNITS = re.compile(r"(\d+)\s*(?:un|peças|pçs)", re.IGNORECASE)  # "Kit 3 un." → 3
 CREDENTIALS = (
     "AMAZON_CLIENT_ID",
@@ -151,7 +157,9 @@ async def _texts(
         )
     )
     title = row.title if row else product.title
-    if variant.size_label and variant.size_label.lower() not in title.lower():
+    if variant.size_label and not (
+        variant.size_label.lower() in title.lower() or SIZE_IN_TITLE.search(title)
+    ):
         title = f"{title} {variant.size_label}"
     # prazo fica fora do texto: na Amazon ele é um campo do estoque
     facts = [
@@ -171,7 +179,9 @@ async def _texts(
     return title[:TITLE_MAX], "\n\n".join(parts), bullets
 
 
-async def _facts(session: AsyncSession, variant: Variant, title: str) -> dict[str, str]:
+async def _facts(
+    session: AsyncSession, variant: Variant, title: str, photo_color: str | None = None
+) -> dict[str, str]:
     """Respostas que valem para toda peça nossa (plástico impresso, sem pilha, sem tomada). Só
     entram nos tipos que têm o campo, e o que for digitado no painel vale mais."""
     ids = [int(k) for k in (variant.grams_by_material or {})]
@@ -180,7 +190,7 @@ async def _facts(session: AsyncSession, variant: Variant, title: str) -> dict[st
     colors = list(dict.fromkeys(names[i] for i in ids if i in names))
     units = UNITS.search(variant.size_label or "")
     return {
-        "color": " e ".join(colors),
+        "color": photo_color or " e ".join(colors),  # a cor anunciada é a da foto
         "size": variant.size_label or "Único",
         "number_of_items": units[1] if units else "1",
         "model_name": title[:100],
@@ -191,7 +201,29 @@ async def _facts(session: AsyncSession, variant: Variant, title: str) -> dict[st
     }
 
 
-async def _pictures(session: AsyncSession, base: str, product_id: int) -> list[str]:
+def _stored_photo(key: str) -> bytes | None:
+    try:
+        path = LocalStorage(Path(get_settings().files_dir)).local_path(key)
+        return path.read_bytes()
+    except (OSError, StorageError):
+        return None
+
+
+def _main_photo(key: str) -> tuple[bool, str | None]:
+    """(dá para usar com fundo branco?, cor da peça na foto)."""
+    data = _stored_photo(key)
+    white = white_photo.white_jpeg(data) if data else None
+    return (True, white_photo.color_name(white)) if white else (False, None)
+
+
+@dataclass(frozen=True)
+class Pictures:
+    urls: list[str]
+    color: str | None
+    blockers: tuple[str, ...]
+
+
+async def _pictures(session: AsyncSession, base: str, product_id: int) -> Pictures:
     if not base.startswith("https://"):
         raise AmazonServiceError("as fotos precisam do endereço HTTPS da loja (Integrações)")
     images = await content.images_of(session, product_id)
@@ -199,7 +231,12 @@ async def _pictures(session: AsyncSession, base: str, product_id: int) -> list[s
         raise AmazonServiceError("envie ao menos uma foto do produto antes de anunciar")
     # a Amazon não lista WebP entre os formatos: a loja entrega a mesma foto em .jpg
     keys = [re.sub(r"\.webp$", ".jpg", i.key) for i in images]
-    return [f"{base.rstrip('/')}{media.public_url(k)}" for k in keys]
+    ok, color = await asyncio.to_thread(_main_photo, images[0].key)
+    if ok:  # a principal vai em fundo branco puro, exigência da Amazon
+        keys[0] = re.sub(r"\.jpg$", white_photo.SUFFIX, keys[0])
+    urls = [f"{base.rstrip('/')}{media.public_url(k)}" for k in keys]
+    why = "a foto principal não tem fundo liso: a Amazon exige fundo branco"
+    return Pictures(urls, color, () if ok else (why,))
 
 
 async def channel_quote(session: AsyncSession, variant: Variant) -> dict[str, Any]:
@@ -305,7 +342,8 @@ async def _draft(
         raise AmazonServiceError("preencha o prazo de preparo da Amazon (dias) em Integrações")
     values = await _money(session, variant, product, price)
     title, description, bullets = await _texts(session, product, design, variant)
-    pictures = await _pictures(session, s["PUBLIC_STORE_URL"], product.id)
+    photos = await _pictures(session, s["PUBLIC_STORE_URL"], product.id)
+    values = replace(values, blockers=(*values.blockers, *photos.blockers))
     options: list[ProductType] = []
     if not product_type:
         options = await amazon.search_product_types(title)
@@ -323,13 +361,13 @@ async def _draft(
         sku=variant.sku,
         price=values.price,
         quantity=DEFAULT_STOCK,
-        pictures=pictures,
+        pictures=photos.urls,
         lead_time_days=handling,
         dims_mm=variant.dims_mm,
         weight_g=sum(float(g) for g in (variant.grams_by_material or {}).values()) or None,
         material=MATERIAL,
     )
-    answers = {**await _facts(session, variant, title), **extra}
+    answers = {**await _facts(session, variant, title, photos.color), **extra}
     attributes = fit_to_schema(schema, {**known, **extra_attributes(schema, answers)})
     return Draft(
         variant=variant,

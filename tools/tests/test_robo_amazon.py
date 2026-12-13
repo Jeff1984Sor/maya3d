@@ -23,6 +23,8 @@ def test_escolhe_so_publicados_aprovados_e_fora_da_amazon() -> None:
     ]
     labels = {1: "Crucifixo P", 2: "Crucifixo M", 3: "Crucifixo G", 5: "Crucifixo", 6: "Vaso"}
     assert pick(ml, labels, {3}, 157, "crucifixo") == [1]
+    assert pick(ml, labels, {3}, 157, "", "crucifixo") == [6]
+    assert pick([{**x, "product_id": 9} for x in ml], labels, set(), 157, "", "", (9,)) == []
 
 
 def test_motivos_que_impedem() -> None:
