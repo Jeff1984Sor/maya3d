@@ -19,6 +19,7 @@ from print3d_api.models import (
     ChannelFeeBand,
     ChannelListing,
     Design,
+    Material,
     Product,
     Variant,
 )
@@ -55,6 +56,7 @@ CHANNEL = "amazon"
 DEFAULT_STOCK = 50  # sob encomenda: estoque "virtual" do anúncio
 MATERIAL = "Plástico"
 TITLE_MAX = 200
+UNITS = re.compile(r"(\d+)\s*(?:un|peças|pçs)", re.IGNORECASE)  # "Kit 3 un." → 3
 CREDENTIALS = (
     "AMAZON_CLIENT_ID",
     "AMAZON_CLIENT_SECRET",
@@ -167,6 +169,26 @@ async def _texts(
         bullets = [f"Medidas aproximadas: {'; '.join(sizes)}"] if sizes else []
         bullets += [f for f in facts if f.startswith(("MATERIAL:", "CUIDADOS:"))]
     return title[:TITLE_MAX], "\n\n".join(parts), bullets
+
+
+async def _facts(session: AsyncSession, variant: Variant, title: str) -> dict[str, str]:
+    """Respostas que valem para toda peça nossa (plástico impresso, sem pilha, sem tomada). Só
+    entram nos tipos que têm o campo, e o que for digitado no painel vale mais."""
+    ids = [int(k) for k in (variant.grams_by_material or {})]
+    rows = await session.scalars(select(Material).where(Material.id.in_(ids))) if ids else None
+    names = {m.id: m.color_name for m in rows.all()} if rows else {}
+    colors = list(dict.fromkeys(names[i] for i in ids if i in names))
+    units = UNITS.search(variant.size_label or "")
+    return {
+        "color": " e ".join(colors),
+        "size": variant.size_label or "Único",
+        "number_of_items": units[1] if units else "1",
+        "model_name": title[:100],
+        "department": "Unissex",
+        "supplier_declared_dg_hz_regulation": "not_applicable",
+        "power_source_type": "Não requer energia",
+        "external_testing_certification": "Não aplicável",
+    }
 
 
 async def _pictures(session: AsyncSession, base: str, product_id: int) -> list[str]:
@@ -304,7 +326,8 @@ async def _draft(
         weight_g=sum(float(g) for g in (variant.grams_by_material or {}).values()) or None,
         material=MATERIAL,
     )
-    attributes = fit_to_schema(schema, {**known, **extra_attributes(schema, extra)})
+    answers = {**await _facts(session, variant, title), **extra}
+    attributes = fit_to_schema(schema, {**known, **extra_attributes(schema, answers)})
     return Draft(
         variant=variant,
         product=product,

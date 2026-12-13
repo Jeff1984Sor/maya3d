@@ -232,6 +232,29 @@ def test_atributos_do_anuncio() -> None:
     assert "item_weight" not in sem_medidas
 
 
+def test_preco_sugerido_e_medidas_no_formato_do_tipo() -> None:
+    def campos(*nomes: str) -> dict[str, Any]:
+        return {"items": {"properties": {n: {} for n in nomes}}}
+
+    attrs = _attributes(dims_mm=[40, 90, 120])
+    for campo in ("value", "value_with_tax"):
+        schema = {
+            "properties": {
+                "list_price": campos("currency", campo),
+                "item_length_width": campos("length", "width"),
+                "item_length_width_height": campos("length", "width", "height"),
+            }
+        }
+        pronto = fit_to_schema(schema, attrs)
+        assert pronto["list_price"] == [{"currency": "BRL", campo: 49.9}]
+        assert pronto["item_length_width"][0]["length"]["value"] == 12.0
+        assert pronto["item_length_width"][0]["width"]["value"] == 9.0
+        assert pronto["item_length_width_height"][0]["length"]["value"] == 9.0
+        assert pronto["item_length_width_height"][0]["height"]["value"] == 12.0
+    livre = fit_to_schema({"properties": {"list_price": {}}}, attrs)
+    assert len(livre["list_price"]) == 1
+
+
 def test_ajuste_ao_formulario_do_tipo() -> None:
     attrs = fit_to_schema(SCHEMA, _attributes(weight_g=85))
     assert attrs["item_name"] == [

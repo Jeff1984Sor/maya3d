@@ -37,6 +37,9 @@ MAX_TRIES = 4
 MAX_WAIT = 8.0
 TOKEN_MARGIN = 60
 
+# enviados em mais de um formato: vale o primeiro que o tipo de produto aceita
+SINGLE_FORMAT = ("list_price",)
+
 Attributes = dict[str, list[dict[str, Any]]]
 
 
@@ -463,6 +466,11 @@ def listing_attributes(
             }
         ],
         "fulfillment_availability": [stock],
+        # preço sugerido = preço de venda (sem "de/por" inventado); o formato muda com o tipo
+        "list_price": [
+            {"currency": currency, "value_with_tax": float(price)},
+            {"currency": currency, "value": float(price)},
+        ],
     }
     if material:
         out["material"] = [{"value": material}]
@@ -474,6 +482,21 @@ def listing_attributes(
             {
                 "width": {"unit": "centimeters", "value": max(x, y)},
                 "depth": {"unit": "centimeters", "value": min(x, y)},
+                "height": {"unit": "centimeters", "value": z},
+            }
+        ]
+        # comprimento x largura: peça em pé (placa, crucifixo) usa a altura como comprimento
+        big, mid, _ = sorted((x, y, z), reverse=True)
+        out["item_length_width"] = [
+            {
+                "length": {"unit": "centimeters", "value": big},
+                "width": {"unit": "centimeters", "value": mid},
+            }
+        ]
+        out["item_length_width_height"] = [
+            {
+                "length": {"unit": "centimeters", "value": max(x, y)},
+                "width": {"unit": "centimeters", "value": min(x, y)},
                 "height": {"unit": "centimeters", "value": z},
             }
         ]
@@ -517,7 +540,7 @@ def fit_to_schema(
                 row["marketplace_id"] = marketplace
             rows.append(row)
         if rows:
-            out[name] = rows
+            out[name] = rows[:1] if name in SINGLE_FORMAT else rows
     return out
 
 

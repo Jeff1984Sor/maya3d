@@ -179,6 +179,22 @@ def test_previa_usa_preco_do_canal_e_nao_publica(db: Any, amazon: FakeAmazon) ->
     assert "PRAZO" not in attrs["product_description"][0]["value"]
 
 
+def test_respostas_automaticas_da_peca(db: Any) -> None:
+    db.variant.size_label = "Kit 3 un."
+    db.variant.grams_by_material = {"1": 10.0, "2": 4.0}
+    cores = [SimpleNamespace(id=1, color_name="Branco"), SimpleNamespace(id=2, color_name="Preto")]
+
+    async def scalars(_stmt: Any) -> Any:
+        return SimpleNamespace(all=lambda: cores)
+
+    db.scalars = scalars
+    facts = run(az._facts(db, db.variant, "Enfeite"))
+    assert facts["color"] == "Branco e Preto"
+    assert facts["number_of_items"] == "3"
+    db.variant.size_label = "P · 10 cm"
+    assert run(az._facts(db, db.variant, "Enfeite"))["number_of_items"] == "1"
+
+
 def test_marca_preenchida_e_prazo_obrigatorio(
     db: Any, amazon: FakeAmazon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
