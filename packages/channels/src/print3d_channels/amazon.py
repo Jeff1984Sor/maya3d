@@ -342,9 +342,12 @@ class SellingPartner:
         params = {
             "marketplaceIds": self._market,
             "issueLocale": self._locale,
-            "includedData": "issues,identifiers",
+            "includedData": "issues",
         }
-        return {**params, "mode": "VALIDATION_PREVIEW"} if validate_only else params
+        if not validate_only:
+            return params
+        # a Amazon só aceita pedir o ASIN na validação; no envio real ele vem em get_listing
+        return {**params, "mode": "VALIDATION_PREVIEW", "includedData": "issues,identifiers"}
 
     async def put_listing(
         self, sku: str, product_type: str, attributes: Attributes, *, validate_only: bool
@@ -441,7 +444,9 @@ def listing_attributes(
     dims_mm: list[float] | None = None,
     weight_g: float | None = None,
     material: str | None = None,
+    units: int = 1,
     currency: str = CURRENCY_BR,
+    locale: str = LOCALE_BR,
 ) -> Attributes:
     """Atributos que sabemos preencher. Medidas e peso só entram quando vieram do pipeline 3D."""
     stock: dict[str, Any] = {"fulfillment_channel_code": "DEFAULT", "quantity": quantity}
@@ -471,6 +476,9 @@ def listing_attributes(
             {"currency": currency, "value_with_tax": float(price)},
             {"currency": currency, "value": float(price)},
         ],
+        "unit_count": [
+            {"value": float(units), "type": {"value": "Unidade", "language_tag": locale}}
+        ],
     }
     if material:
         out["material"] = [{"value": material}]
@@ -498,6 +506,14 @@ def listing_attributes(
                 "length": {"unit": "centimeters", "value": max(x, y)},
                 "width": {"unit": "centimeters", "value": min(x, y)},
                 "height": {"unit": "centimeters", "value": z},
+            }
+        ]
+        out["item_dimensions"] = out["item_length_width_height"]
+        out["item_length_width_thickness"] = [
+            {
+                "length": {"unit": "centimeters", "value": big},
+                "width": {"unit": "centimeters", "value": mid},
+                "thickness": {"unit": "centimeters", "value": min(x, y, z)},
             }
         ]
     if pictures:
@@ -572,6 +588,12 @@ def missing_attributes(schema: dict[str, Any], attributes: Attributes) -> list[d
         title = ((schema.get("properties") or {}).get(name) or {}).get("title") or name
         out.append({"name": name, "title": str(title), "type": kind, "options": options})
     return out
+
+
+def home_browse_node(schema: dict[str, Any]) -> str | None:
+    """Categoria de navegação dentro de Casa, quando o tipo obriga a escolher uma."""
+    _, options = _value_spec(_fields(schema, "recommended_browse_nodes") or {})
+    return next((o["value"] for o in options if o["label"].startswith("Casa >")), None)
 
 
 def extra_attributes(schema: dict[str, Any], values: dict[str, str]) -> Attributes:

@@ -12,6 +12,7 @@ from print3d_channels.amazon import (
     SellingPartner,
     extra_attributes,
     fit_to_schema,
+    home_browse_node,
     listing_attributes,
     missing_attributes,
 )
@@ -152,7 +153,9 @@ async def test_validacao_nao_publica_e_envio_real_vai_sem_o_modo() -> None:
     assert sent.asin == "B0X"
     first, second = (r.url.params for r in fake.seen[1:])
     assert first["mode"] == "VALIDATION_PREVIEW"
+    assert first["includedData"] == "issues,identifiers"
     assert "mode" not in second
+    assert second["includedData"] == "issues"  # fora da validação a Amazon recusa o ASIN
     assert second["marketplaceIds"] == MARKETPLACE_BR
     assert json.loads(fake.seen[1].content)["requirements"] == "LISTING"
 
@@ -230,6 +233,13 @@ def test_atributos_do_anuncio() -> None:
     sem_medidas = _attributes()  # sem medida do pipeline, nada é inventado
     assert "item_depth_width_height" not in sem_medidas
     assert "item_weight" not in sem_medidas
+
+
+def test_categoria_de_navegacao_em_casa() -> None:
+    nodes = {"enum": ["1", "2"], "enumNames": ["Jardim > Placas", "Casa > Placas"]}
+    prop = {"items": {"properties": {"value": {"type": "string", **nodes}}}}
+    assert home_browse_node({"properties": {"recommended_browse_nodes": prop}}) == "2"
+    assert home_browse_node(SCHEMA) is None
 
 
 def test_preco_sugerido_e_medidas_no_formato_do_tipo() -> None:

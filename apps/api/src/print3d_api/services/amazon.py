@@ -49,6 +49,7 @@ from print3d_channels.amazon import (
     Submission,
     extra_attributes,
     fit_to_schema,
+    home_browse_node,
     listing_attributes,
     missing_attributes,
     parse_issues,
@@ -198,6 +199,13 @@ async def _facts(
         "supplier_declared_dg_hz_regulation": "not_applicable",
         "power_source_type": "Não requer energia",
         "external_testing_certification": "Não aplicável",
+        "included_components": title[:100],
+        "is_assembly_required": "false",
+        "is_electric": "false",
+        "fabric_type": MATERIAL,
+        "specific_uses_for_product": "Uso doméstico",
+        "warranty_description": "Garantia legal de 90 dias contra defeito de fabricação",
+        "directions": "Limpe com pano seco ou levemente úmido. Evite sol forte e calor.",
     }
 
 
@@ -353,6 +361,7 @@ async def _draft(
             )
         product_type = options[0].name
     schema = await amazon.product_type_schema(product_type)
+    facts = await _facts(session, variant, title, photos.color)
     known = listing_attributes(
         title=title,
         description=description,
@@ -366,8 +375,11 @@ async def _draft(
         dims_mm=variant.dims_mm,
         weight_g=sum(float(g) for g in (variant.grams_by_material or {}).values()) or None,
         material=MATERIAL,
+        units=int(facts["number_of_items"]),
     )
-    answers = {**await _facts(session, variant, title, photos.color), **extra}
+    answers = {**facts, **extra}
+    if node := home_browse_node(schema):
+        answers.setdefault("recommended_browse_nodes", node)
     attributes = fit_to_schema(schema, {**known, **extra_attributes(schema, answers)})
     return Draft(
         variant=variant,
