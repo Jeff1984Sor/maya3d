@@ -305,6 +305,20 @@ def test_conecta_anuncia_importa_pedido_e_responde(client: TestClient, fake: Fak
     assert free == {"listing_id": listing["id"], "free_shipping": True}
     assert fake.updates.pop() == ("MLB999", {"shipping": {"mode": "me2", "free_shipping": True}})
 
+    active = client.put(
+        f"/v1/admin/mercadolivre/listings/{listing['id']}/status",
+        json={"status": "active"},
+        headers=H,
+    ).json()
+    assert active == {"listing_id": listing["id"], "status": "active"}
+    assert fake.updates.pop() == ("MLB999", {"status": "active"})
+    bad = client.put(
+        f"/v1/admin/mercadolivre/listings/{listing['id']}/status",
+        json={"status": "closed"},
+        headers=H,
+    )
+    assert bad.status_code == 422  # encerrar é definitivo: não passa por aqui
+
     fake.resources["/items/MLB999"] = {
         "category_id": "MLB1",
         "title": "Chaveiro",

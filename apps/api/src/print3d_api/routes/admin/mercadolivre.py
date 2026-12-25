@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from arq.connections import ArqRedis
 from fastapi import APIRouter, Depends, HTTPException
@@ -268,6 +268,25 @@ async def free_shipping(
     except ERRORS as exc:
         raise _http(exc) from exc
     return FreeShippingOut(listing_id=listing_id, free_shipping=saved)
+
+
+class StatusIn(BaseModel):
+    status: Literal["active", "paused"]
+
+
+class StatusOut(BaseModel):
+    listing_id: int
+    status: str  # o que o Mercado Livre gravou
+
+
+@router.put("/listings/{listing_id}/status", response_model=StatusOut)
+async def set_status(listing_id: int, payload: StatusIn, session: Session) -> StatusOut:
+    """Pausa (paused) ou reativa (active) um anúncio no ML."""
+    try:
+        saved = await ml.set_listing_status(session, listing_id, payload.status)
+    except ERRORS as exc:
+        raise _http(exc) from exc
+    return StatusOut(listing_id=listing_id, status=saved)
 
 
 class AttributeIn(BaseModel):

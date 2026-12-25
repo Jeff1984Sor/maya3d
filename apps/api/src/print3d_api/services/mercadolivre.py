@@ -711,6 +711,39 @@ async def set_free_shipping(session: AsyncSession, listing_id: int, enabled: boo
     return saved
 
 
+ITEM_STATUSES = ("active", "paused")
+
+
+async def set_listing_status(session: AsyncSession, listing_id: int, status: str) -> str:
+    """Pausa ou reativa um anúncio publicado (PUT /items/{id}). Devolve o que o ML gravou.
+
+    Encerrar (closed) não passa por aqui: é definitivo no ML."""
+    if status not in ITEM_STATUSES:
+        raise MLError("status inválido: use active ou paused", status=422)
+    listing = await session.get(ChannelListing, listing_id)
+    if listing is None or listing.channel != CHANNEL:
+        raise MLError("anúncio não existe", status=404)
+    if listing.status != "publicado" or not listing.external_id:
+        raise MLError("o anúncio não está publicado", status=409)
+    token = await access_token(session)
+    ml = await client(session)
+    try:
+        item = await ml.update_item(token, listing.external_id, {"status": status})
+    except MercadoLivreError as exc:
+        raise MLError(f"o Mercado Livre recusou a mudança de status: {exc}") from exc
+    saved = str(item.get("status") or status)
+    await audit.record(
+        session,
+        actor="admin",
+        action="ml_status",
+        entity_type="product",
+        entity_id=listing.product_id,
+        payload={"anuncio": listing.external_id, "pedido": status, "ml": saved},
+    )
+    await session.commit()
+    return saved
+
+
 SKIP_TAGS = ("hidden", "read_only", "fixed", "others", "variation_attribute")
 
 
