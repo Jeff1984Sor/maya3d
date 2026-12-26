@@ -744,6 +744,64 @@ async def set_listing_status(session: AsyncSession, listing_id: int, status: str
     return saved
 
 
+# Acesso restrito do robô a partes do anúncio que o painel ainda não tem tela própria:
+# preço por quantidade (atacado) e prazo de fabricação (sale_terms). Nada além disso.
+ITEM_API_PATHS: dict[str, tuple[str, ...]] = {
+    "": ("GET", "PUT"),
+    "/prices": ("GET",),
+    "/prices/price-per-quantity": ("GET", "POST", "PUT", "DELETE"),
+    "/prices/standard/quantity": ("GET", "POST", "DELETE"),
+    "/sale_terms": ("GET",),
+}
+ITEM_PUT_KEYS = {"sale_terms"}
+
+
+async def item_api(
+    session: AsyncSession,
+    listing_id: int,
+    method: str,
+    sub: str,
+    body: dict[str, Any] | list[Any] | None,
+    version: str | None,
+) -> dict[str, Any]:
+    """Chama a API do ML para um anúncio publicado, só nos caminhos/métodos permitidos.
+    Devolve o status e a resposta do ML (inclusive o erro, para o robô entender o formato)."""
+    method = method.upper()
+    if method not in ITEM_API_PATHS.get(sub, ()):
+        raise MLError(f"caminho/método não permitido: {method} {sub or '/'}", status=422)
+    if (
+        sub == ""
+        and method == "PUT"
+        and not (isinstance(body, dict) and body and set(body) <= ITEM_PUT_KEYS)
+    ):
+        raise MLError("no anúncio só dá para alterar sale_terms por aqui", status=422)
+    listing = await session.get(ChannelListing, listing_id)
+    if listing is None or listing.channel != CHANNEL:
+        raise MLError("anúncio não existe", status=404)
+    if listing.status != "publicado" or not listing.external_id:
+        raise MLError("o anúncio não está publicado", status=409)
+    token = await access_token(session)
+    ml = await client(session)
+    path = f"/items/{listing.external_id}{sub}"
+    try:
+        data = await ml.item_call(token, method, path, body, version)
+        result: dict[str, Any] = {"ok": True, "status": 200, "data": data}
+    except MercadoLivreError as exc:
+        result = {"ok": False, "status": exc.status, "error": str(exc), "cause": exc.cause}
+    if method != "GET":
+        await audit.record(
+            session,
+            actor="admin",
+            action="ml_item_api",
+            entity_type="product",
+            entity_id=listing.product_id,
+            decision="sim" if result["ok"] else "nao",
+            payload={"anuncio": listing.external_id, "chamada": f"{method} {sub or '/'}"},
+        )
+        await session.commit()
+    return result
+
+
 SKIP_TAGS = ("hidden", "read_only", "fixed", "others", "variation_attribute")
 
 

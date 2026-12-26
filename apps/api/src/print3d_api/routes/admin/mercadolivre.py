@@ -289,6 +289,24 @@ async def set_status(listing_id: int, payload: StatusIn, session: Session) -> St
     return StatusOut(listing_id=listing_id, status=saved)
 
 
+class ItemApiIn(BaseModel):
+    method: Literal["GET", "POST", "PUT", "DELETE"] = "GET"
+    sub: str = Field(default="", max_length=60)
+    body: dict[str, Any] | list[Any] | None = None
+    version: str | None = Field(default=None, max_length=40)
+
+
+@router.post("/listings/{listing_id}/api")
+async def item_api(listing_id: int, payload: ItemApiIn, session: Session) -> dict[str, Any]:
+    """Acesso restrito do robô: atacado (preço por quantidade) e prazo de fabricação."""
+    try:
+        return await ml.item_api(
+            session, listing_id, payload.method, payload.sub, payload.body, payload.version
+        )
+    except ERRORS as exc:
+        raise _http(exc) from exc
+
+
 class AttributeIn(BaseModel):
     id: str = Field(pattern=r"^[A-Z0-9_]{2,60}$")
     value_id: str | None = Field(default=None, max_length=40)

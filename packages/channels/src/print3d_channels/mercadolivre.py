@@ -257,6 +257,24 @@ class MercadoLivre:
         data: dict[str, Any] = await self._request("GET", resource, token=token)
         return data
 
+    async def item_call(
+        self,
+        token: str,
+        method: str,
+        path: str,
+        body: dict[str, Any] | list[Any] | None = None,
+        version: str | None = None,
+    ) -> Any:
+        """Chamada a um recurso de um anúncio (/items/{id}...), já validado por quem chama.
+        `version` vai no header x-version (a API de preços exige nas escritas)."""
+        if not path.startswith("/items/") or ".." in path:
+            raise MercadoLivreError("recurso inválido")
+        headers = {"x-version": version} if version else {}
+        kwargs: dict[str, Any] = {"headers": headers}
+        if body is not None:
+            kwargs["json"] = body
+        return await self._request(method, path, token=token, **kwargs)
+
     async def answer(self, token: str, question_id: int, text: str) -> None:
         await self._request(
             "POST", "/answers", token=token, json={"question_id": question_id, "text": text}
