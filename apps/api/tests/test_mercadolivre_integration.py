@@ -389,6 +389,7 @@ def test_conecta_anuncia_importa_pedido_e_responde(client: TestClient, fake: Fak
     del fake.resources["/items/MLB999"]
 
     # cores: cada cor é um item da mesma família, com a foto colorida
+    fake.fail_item = False
     fake.resources["/items/MLB999"] = {
         "family_name": "Chaveiro com nome",
         "category_id": "MLB1",
