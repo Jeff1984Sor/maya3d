@@ -264,16 +264,30 @@ class MercadoLivre:
         path: str,
         body: dict[str, Any] | list[Any] | None = None,
         version: str | None = None,
-    ) -> Any:
+    ) -> dict[str, Any]:
         """Chamada a um recurso de um anúncio (/items/{id}...), já validado por quem chama.
-        `version` vai no header x-version (a API de preços exige nas escritas)."""
+        Não levanta erro de 4xx: devolve status, corpo e o header x-version (a API de preços
+        pede a versão atual nas escritas), para o robô entender a resposta do ML."""
         if not path.startswith("/items/") or ".." in path:
             raise MercadoLivreError("recurso inválido")
-        headers = {"x-version": version} if version else {}
-        kwargs: dict[str, Any] = {"headers": headers}
-        if body is not None:
-            kwargs["json"] = body
-        return await self._request(method, path, token=token, **kwargs)
+        headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
+        if version:
+            headers["x-version"] = version
+        client = self._client or httpx.AsyncClient(timeout=20)
+        try:
+            res = await client.request(
+                method, f"{API}{path}", headers=headers, json=body if body is not None else None
+            )
+        except httpx.HTTPError as exc:
+            raise MercadoLivreError(f"Mercado Livre fora do ar: {type(exc).__name__}") from exc
+        finally:
+            if self._client is None:
+                await client.aclose()
+        try:
+            data: Any = res.json() if res.content else {}
+        except ValueError:
+            data = {"message": res.text[:300]}
+        return {"status": res.status_code, "version": res.headers.get("x-version"), "data": data}
 
     async def answer(self, token: str, question_id: int, text: str) -> None:
         await self._request(

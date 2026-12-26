@@ -63,8 +63,8 @@ class FakeML:
     ) -> Any:
         self.updates.append((path, {"method": method, "body": body, "version": version}))
         if path.endswith("/price-per-quantity") and method == "POST" and not version:
-            raise MercadoLivreError("x-version obrigatório", 400, ["missing_version"])
-        return {"ok": method}
+            return {"status": 400, "version": None, "data": {"message": "x-version obrigatório"}}
+        return {"status": 200, "version": "7", "data": {"ok": method}}
 
     async def is_user_products_seller(self, token: str) -> bool:
         return False
@@ -329,13 +329,13 @@ def test_conecta_anuncia_importa_pedido_e_responde(client: TestClient, fake: Fak
 
     api = f"/v1/admin/mercadolivre/listings/{listing['id']}/api"
     got = client.post(api, json={"sub": "/prices"}, headers=H).json()
-    assert got == {"ok": True, "status": 200, "data": {"ok": "GET"}}
+    assert got == {"ok": True, "status": 200, "version": "7", "data": {"ok": "GET"}}
     no_version = client.post(
         api, json={"method": "POST", "sub": "/prices/price-per-quantity", "body": {}}, headers=H
     ).json()
     assert no_version["ok"] is False
     assert no_version["status"] == 400
-    assert no_version["cause"] == ["missing_version"]
+    assert no_version["data"] == {"message": "x-version obrigatório"}
     fake.updates.clear()
     # fora da lista: título, preço, outros recursos e métodos não passam
     for blocked in (

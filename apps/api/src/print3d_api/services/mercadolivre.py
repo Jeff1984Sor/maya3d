@@ -783,11 +783,8 @@ async def item_api(
     token = await access_token(session)
     ml = await client(session)
     path = f"/items/{listing.external_id}{sub}"
-    try:
-        data = await ml.item_call(token, method, path, body, version)
-        result: dict[str, Any] = {"ok": True, "status": 200, "data": data}
-    except MercadoLivreError as exc:
-        result = {"ok": False, "status": exc.status, "error": str(exc), "cause": exc.cause}
+    res = await ml.item_call(token, method, path, body, version)
+    result: dict[str, Any] = {"ok": res["status"] < 400, **res}
     if method != "GET":
         await audit.record(
             session,
