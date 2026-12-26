@@ -1,5 +1,6 @@
 """Painel → Mercado Livre: conectar a conta, prévia com tarifa real, anunciar e responder."""
 
+import base64
 from collections.abc import Sequence
 from decimal import Decimal
 from typing import Annotated, Any, Literal
@@ -51,6 +52,7 @@ class ListingOut(BaseModel):
     permalink: str | None
     last_error: str | None
     fee: Decimal | None
+    color: str | None = None
 
 
 class QuestionOut(BaseModel):
@@ -303,6 +305,24 @@ async def item_api(listing_id: int, payload: ItemApiIn, session: Session) -> dic
         return await ml.item_api(
             session, listing_id, payload.method, payload.sub, payload.body, payload.version
         )
+    except ERRORS as exc:
+        raise _http(exc) from exc
+
+
+class ColorIn(BaseModel):
+    color: Literal[ml.COLORS]  # type: ignore[valid-type]
+    image_base64: str = Field(min_length=100, max_length=8_000_000)  # JPEG da peça nessa cor
+
+
+@router.post("/listings/{listing_id}/colors", response_model=ListingOut)
+async def add_color(listing_id: int, payload: ColorIn, session: Session) -> ChannelListing:
+    """Cria a cor no anúncio (item da mesma família, com a foto da peça nessa cor)."""
+    try:
+        image = base64.b64decode(payload.image_base64, validate=True)
+    except ValueError as exc:
+        raise HTTPException(422, "imagem inválida (base64)") from exc
+    try:
+        return await ml.add_color(session, listing_id, payload.color, image)
     except ERRORS as exc:
         raise _http(exc) from exc
 

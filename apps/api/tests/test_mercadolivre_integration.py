@@ -1,6 +1,7 @@
 """Mercado Livre (CI com Postgres + Redis), com o ML simulado: conexão por OAuth, anúncio com
 tarifa real, pedido pago importado sem contato fora da plataforma e pergunta respondida."""
 
+import base64
 import io
 import os
 from collections.abc import Iterator
@@ -84,6 +85,11 @@ class FakeML:
             {"id": "MATERIAL", "name": "Material", "value_type": "string", "tags": {}},
             {"id": "ITEM_CONDITION", "name": "Condição", "tags": {"hidden": True}},
             {
+                "id": "COLOR",
+                "name": "Cor",
+                "tags": {"allow_variations": True, "variation_attribute": True},
+            },
+            {
                 "id": "EMPTY_GTIN_REASON",
                 "name": "Motivo de GTIN vazio",
                 "value_type": "list",
@@ -96,7 +102,12 @@ class FakeML:
         if self.fail_item:
             raise MercadoLivreError("Validation error", 400, ["COLOR obrigatório"])
         self.items.append(item)
-        return {"id": "MLB999", "permalink": "https://produto.mercadolivre.com.br/MLB999"}
+        item_id = "MLB999" if len(self.items) == 1 else f"MLB{1000 + len(self.items)}"
+        return {"id": item_id, "permalink": f"https://produto.mercadolivre.com.br/{item_id}"}
+
+    async def upload_picture(self, token: str, image: bytes, filename: str) -> str:
+        assert image.startswith(b"\xff\xd8")
+        return "PIC1"
 
     async def set_description(self, token: str, item_id: str, text: str) -> None:
         self.descriptions.append(text)
@@ -375,6 +386,49 @@ def test_conecta_anuncia_importa_pedido_e_responde(client: TestClient, fake: Fak
         headers=H,
     )
     assert vazio.status_code == 422
+    del fake.resources["/items/MLB999"]
+
+    # cores: cada cor é um item da mesma família, com a foto colorida
+    fake.resources["/items/MLB999"] = {
+        "family_name": "Chaveiro com nome",
+        "category_id": "MLB1",
+        "price": 30.0,
+        "currency_id": "BRL",
+        "buying_mode": "buy_it_now",
+        "condition": "new",
+        "listing_type_id": "gold_special",
+        "available_quantity": 50,
+        "shipping": {"free_shipping": True},
+        "pictures": [{"id": "P1"}, {"id": "P2"}, {"id": "P3"}],
+        "attributes": [
+            {"id": "BRAND", "value_name": "Loja"},
+            {"id": "COLOR", "value_name": "Preto"},
+            {"id": "ITEM_CONDITION", "value_name": "Novo"},
+        ],
+    }
+    fake.resources["/items/MLB999/description"] = {"plain_text": "Descrição"}
+    img = base64.b64encode(b"\xff\xd8" + b"0" * 200).decode()
+    colors_url = f"/v1/admin/mercadolivre/listings/{listing['id']}/colors"
+    cor = client.post(colors_url, json={"color": "Azul", "image_base64": img}, headers=H)
+    assert cor.status_code == 200, cor.text
+    assert cor.json()["color"] == "Azul"
+    novo = fake.items[-1]
+    assert novo["family_name"] == "Chaveiro com nome"
+    assert "title" not in novo
+    assert novo["pictures"] == [{"id": "PIC1"}, {"id": "P2"}]
+    assert {"id": "COLOR", "value_name": "Azul"} in novo["attributes"]
+    assert [a["id"] for a in novo["attributes"]] == ["BRAND", "COLOR"]
+    assert novo["shipping"]["free_shipping"] is True
+    assert fake.descriptions[-1] == "Descrição"
+    for color, code in (("Azul", 409), ("Preto", 422), ("Bege", 422)):
+        again = client.post(colors_url, json={"color": color, "image_base64": img}, headers=H)
+        assert again.status_code == code, color
+    from_copy = client.post(
+        f"/v1/admin/mercadolivre/listings/{cor.json()['id']}/colors",
+        json={"color": "Rosa", "image_base64": img},
+        headers=H,
+    )
+    assert from_copy.status_code == 409  # cor nova só a partir do anúncio original
     del fake.resources["/items/MLB999"]
 
     closed = client.delete(f"/v1/admin/mercadolivre/listings/{listing['id']}", headers=H).json()

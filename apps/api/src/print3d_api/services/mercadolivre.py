@@ -589,9 +589,13 @@ async def refresh_listing(session: AsyncSession, listing_id: int) -> dict[str, A
     _, description = await _copy(session, product)
     details = details_block(variant, await manufacturing_days(session))
     try:
-        item = await ml.update_item(
-            token, listing.external_id, {"pictures": [{"source": u} for u in pictures[:10]]}
-        )
+        if await _is_color_copy(session, listing):  # mantém a foto colorida (e a 2ª, medidas)
+            item = await ml.get(token, f"/items/{listing.external_id}")
+            pictures = [p.get("secure_url") or "" for p in item.get("pictures") or []]
+        else:
+            item = await ml.update_item(
+                token, listing.external_id, {"pictures": [{"source": u} for u in pictures[:10]]}
+            )
         await ml.update_description(token, listing.external_id, f"{description}\n\n{details}")
     except MercadoLivreError as exc:
         raise MLError(f"o Mercado Livre recusou a atualização: {exc}") from exc
@@ -975,6 +979,181 @@ async def close_listing(session: AsyncSession, listing_id: int) -> ChannelListin
         entity_type="product",
         entity_id=listing.product_id,
         payload={"anuncio": listing.external_id},
+    )
+    await session.commit()
+    return listing
+
+
+async def _is_color_copy(session: AsyncSession, listing: ChannelListing) -> bool:
+    """Item de cor criado por add_color: tem cor e existe um anúncio mais antigo da variante."""
+    if listing.color is None:
+        return False
+    older = await session.scalar(
+        select(ChannelListing.id).where(
+            ChannelListing.channel == CHANNEL,
+            ChannelListing.variant_id == listing.variant_id,
+            ChannelListing.status == "publicado",
+            ChannelListing.id < listing.id,
+        )
+    )
+    return older is not None
+
+
+# --- Cores (User Products: cada cor é um item da mesma família) ------------------------------
+COLORS = (
+    "Preto",
+    "Branco",
+    "Cinza",
+    "Verde",
+    "Azul",
+    "Amarelo",
+    "Laranja",
+    "Vermelho",
+    "Rosa",
+    "Roxo",
+    "Dourado",
+    "Marrom",
+)
+COLOR_ATTR = "COLOR"
+# campos que o item novo herda do original (o resto o ML calcula)
+_COPY_KEYS = ("category_id", "currency_id", "buying_mode", "condition", "listing_type_id")
+
+
+def _color_of(item: dict[str, Any]) -> str | None:
+    for attr in item.get("attributes") or []:
+        if attr.get("id") == COLOR_ATTR:
+            return str(attr.get("value_name") or "") or None
+    return None
+
+
+def color_item_payload(
+    item: dict[str, Any], color: str, picture_id: str, writable: set[str]
+) -> dict[str, Any]:
+    """Corpo de POST /items para a cor nova: mesma família, mesmos atributos (só os que o
+    vendedor pode gravar), COLOR trocado; foto colorida primeiro + as outras fotos do original
+    a partir da 2ª (medidas)."""
+    attrs = [
+        {
+            "id": a["id"],
+            **({"value_id": a["value_id"]} if a.get("value_id") else {}),
+            "value_name": a.get("value_name"),
+        }
+        for a in item.get("attributes") or []
+        if a.get("id") in writable and a.get("id") != COLOR_ATTR and _filled(a)
+    ]
+    attrs.append({"id": COLOR_ATTR, "value_name": color})
+    pictures = [{"id": picture_id}] + [
+        {"id": p["id"]} for p in (item.get("pictures") or [])[1:2] if p.get("id")
+    ]
+    terms = [
+        {"id": t["id"], "value_name": t.get("value_name")}
+        for t in item.get("sale_terms") or []
+        if t.get("id") and t.get("value_name")
+    ]
+    shipping = item.get("shipping") or {}
+    return {
+        "site_id": "MLB",
+        "family_name": item["family_name"],
+        **{k: item[k] for k in _COPY_KEYS if item.get(k) is not None},
+        "price": item["price"],
+        "available_quantity": max(int(item.get("available_quantity") or 0), 1),
+        "pictures": pictures,
+        "attributes": attrs,
+        **({"sale_terms": terms} if terms else {}),
+        **(
+            {"shipping": free_shipping_change(True)["shipping"]}
+            if shipping.get("free_shipping")
+            else {}
+        ),
+    }
+
+
+async def add_color(
+    session: AsyncSession, listing_id: int, color: str, image: bytes
+) -> ChannelListing:
+    """Cria a cor ``color`` do anúncio: sobe a foto colorida e publica um item da mesma família
+    (o ML junta os itens da família numa página com o botão de cor). O pedido dessa cor cai na
+    mesma variante, com a cor no título do item."""
+    if color not in COLORS:
+        raise MLError(f"cor fora da cartela: {color}")
+    base = await _published(session, listing_id)
+    older = await session.scalar(
+        select(ChannelListing.id).where(
+            ChannelListing.channel == CHANNEL,
+            ChannelListing.variant_id == base.variant_id,
+            ChannelListing.status == "publicado",
+            ChannelListing.id < base.id,
+        )
+    )
+    if older is not None:  # cor nova sempre a partir do anúncio original da variante
+        raise MLError(f"use o anúncio original ({older}) para criar cores", status=409)
+    token = await access_token(session)
+    ml = await client(session)
+    try:
+        item = await ml.get(token, f"/items/{base.external_id}")
+    except MercadoLivreError as exc:
+        raise MLError(f"não consegui ler o anúncio no ML: {exc}") from exc
+    if not item.get("family_name"):
+        raise MLError("anúncio fora do modelo User Products: sem família para agrupar cores")
+    current = _color_of(item)
+    if base.color is None and current:
+        base.color = current
+    if current == color:
+        raise MLError(f"o anúncio já é {color}")
+    siblings = (
+        await session.scalars(
+            select(ChannelListing.color).where(
+                ChannelListing.channel == CHANNEL,
+                ChannelListing.variant_id == base.variant_id,
+                ChannelListing.status == "publicado",
+            )
+        )
+    ).all()
+    if color in siblings:
+        raise MLError(f"a cor {color} já está anunciada", status=409)
+    category = str(item.get("category_id") or base.category_id)
+    catalog = await ml.category_attributes(token, category)
+    tags = {str(a.get("id")): (a.get("tags") or {}) for a in catalog}
+    color_tags = tags.get(COLOR_ATTR)
+    if color_tags is None or not (
+        color_tags.get("allow_variations") or color_tags.get("variation_attribute")
+    ):
+        raise MLError(f"a categoria {category} não aceita cor como variação: {color_tags}")
+    writable = {
+        i for i, t in tags.items() if not any(t.get(s) for s in ("read_only", "fixed", "hidden"))
+    }
+    try:
+        picture = await ml.upload_picture(token, image, f"cor-{color.lower()}.jpg")
+        created = await ml.create_item(token, color_item_payload(item, color, picture, writable))
+    except MercadoLivreError as exc:
+        raise MLError("; ".join([f"o Mercado Livre recusou a cor: {exc}", *exc.cause])) from exc
+    listing = ChannelListing(
+        product_id=base.product_id,
+        variant_id=base.variant_id,
+        channel=CHANNEL,
+        external_id=str(created["id"]),
+        category_id=category,
+        listing_type=base.listing_type,
+        price=base.price,
+        status="publicado",
+        permalink=created.get("permalink"),
+        fee=base.fee,
+        color=color,
+    )
+    session.add(listing)
+    try:
+        text = (await ml.get(token, f"/items/{base.external_id}/description")).get("plain_text")
+        if text:
+            await ml.set_description(token, str(listing.external_id), str(text))
+    except MercadoLivreError as exc:  # o item já existe: não desfaz
+        listing.last_error = f"descrição não copiada: {exc}"[:2000]
+    await audit.record(
+        session,
+        actor="admin",
+        action="ml_cor",
+        entity_type="product",
+        entity_id=base.product_id,
+        payload={"anuncio": base.external_id, "cor": color, "novo": listing.external_id},
     )
     await session.commit()
     return listing

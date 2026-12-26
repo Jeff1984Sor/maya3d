@@ -240,6 +240,16 @@ class MercadoLivre:
         )
         return data
 
+    async def upload_picture(self, token: str, image: bytes, filename: str) -> str:
+        """Sobe uma foto direto no ML (sem URL pública) e devolve o id para usar em pictures."""
+        data: dict[str, Any] = await self._request(
+            "POST",
+            "/pictures/items/upload",
+            token=token,
+            files={"file": (filename, image, "image/jpeg")},
+        )
+        return str(data["id"])
+
     async def update_user_product(
         self, token: str, user_product_id: str, changes: dict[str, Any]
     ) -> dict[str, Any]:

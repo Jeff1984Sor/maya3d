@@ -48,6 +48,8 @@ class ChannelListing(IdMixin, TimestampMixin, Base):
     permalink: Mapped[str | None] = mapped_column(Text)
     last_error: Mapped[str | None] = mapped_column(Text)
     fee: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))  # tarifa real do canal
+    # ML (User Products): cada cor é um item da mesma família; None = anúncio original
+    color: Mapped[str | None] = mapped_column(String(30))
 
 
 class MarketplaceQuestion(IdMixin, TimestampMixin, Base):
